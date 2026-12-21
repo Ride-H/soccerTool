@@ -246,8 +246,14 @@
     return out.sort((a, b) => (a.team < b.team ? -1 : a.team > b.team ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   };
 
-  const minLabel = (s, t) => {
+  const minLabel = (s, t, time) => {
     const h2 = 2700 + (s.cfg.added1 ?? 2) * 60;
+    // #222: 延長は後半の続きではなく、延長前半 90'・延長後半 105' から数える
+    if (s.cfg.extra) {
+      time = time || R.generic.createMatch(s.cfg).time;
+      const p = R.engine.periodOf({ time }, t);
+      if (p >= 3) { const q = p === 3 ? time.h3 : time.h4; return `${Math.floor((q.clock0 + t - q.start) / 60)}'`; }
+    }
     const m = t < h2 ? Math.floor(t / 60) : 45 + Math.floor((t - h2) / 60);
     return `${m}'`;
   };
@@ -260,7 +266,19 @@
     const G = R.generic, N = R.noise;
     const base = G.createMatch(s.cfg);                    // 既定の世界（骨格・時間・方向）
     const kA = base.teamOrder[0], kB = base.teamOrder[1];
-    const H2 = base.time.h2.start, END = base.time.h2.end;
+    // #222: 終わりは「最後のピリオドの終わり」。後半の終わりに決め打ちすると、延長で入力した
+    // 出来事がすべて 90:00 に詰め込まれる。
+    const H2 = base.time.h2.start, FT = base.time.h2.end, END = R.engine.playedRange(base).t1;
+    const ET = !!base.time.h3;
+    // 本編と延長は FT で切り離す。本編の余韻は FT で閉じ、延長の出来事は FT より前へ効かせない。
+    // こうしないと、延長を足したり延長で入力したりしたときに、既に見た本編が変わる（#177 の約束）。
+    const settle = (e) => {
+      let t = clamp(e.t, 0, END);
+      if (!ET) return t;
+      if (e.late) t = Math.min(t, FT);
+      // 区切りで止まっている間の入力は、終わったばかりのピリオドの出来事
+      return t === FT || (base.time.h4 && t === base.time.h4.start) ? t - 1e-3 : t;
+    };
     const seed = N.seedOf((s.cfg.seed || kA + kB) + "|live");
 
     const events = [
@@ -269,6 +287,16 @@
       { t: H2, type: "kickoff", team: kB, label: "後半開始" },
     ];
     const ballAnchors = [{ t: 0, x: 0, y: 0, hold: 6 }, { t: H2, x: 0, y: 0, hold: 6 }];
+    // 延長のキックオフ。どちらが蹴るかは抽選で決まり、入力にも無いので、チームは書かない（事実に見せない）
+    if (ET) {
+      events.push({ t: FT, type: "halftime", label: "後半終了 — 延長へ" }, { t: FT, type: "kickoff", label: "延長前半開始" });
+      ballAnchors.push({ t: FT, x: 0, y: 0, hold: 6 });
+    }
+    if (base.time.h4) {
+      const H4 = base.time.h4.start;
+      events.push({ t: H4, type: "halftime", label: "延長前半終了" }, { t: H4, type: "kickoff", label: "延長後半開始" });
+      ballAnchors.push({ t: H4, x: 0, y: 0, hold: 6 });
+    }
     const possessionKP = [[0, 0]];
 
     // 過去を書き換えないための要: 起伏を足す前に「PRE_ROLL 秒前の現在値」で曲線を留める。
@@ -281,50 +309,60 @@
       return tc;
     };
 
-    let gi = 0;
-    for (const ev of s.events) {
-      const t = clamp(ev.t, 0, END);
-      events.push({ ...ev, t });
-      const d = base.dir[ev.team] ? base.dir[ev.team][t < H2 ? "h1" : "h2"] : 1;
+    let gi = 0, closed = false;
+    const list = s.events.map((ev) => ({ ev, t: settle(ev) }));
+    if (ET) list.sort((a, b) => a.t - b.t);
+    for (const { ev, t } of list) {
+      const inET = ET && t > FT, lo = inET ? FT : 0, cap = inET ? END : FT;
+      if (inET && !closed) { possessionKP.push([FT, 0]); closed = true; }
+      events.push({ ...ev, t, ...(inET ? { min: minLabel(s, t, base.time) } : {}) });
+      const d = base.dir[ev.team] ? base.dir[ev.team][R.engine.halfOf(base, t) === 1 ? "h1" : "h2"] : 1;
       const y = (N.hash2(seed, 601 + gi) * 2 - 1) * 3;
       if (ev.type === "goal") {
-        ballAnchors.push({ t: Math.max(0, t - 9), x: d * 22, y: y * 4 });
-        ballAnchors.push({ t: Math.max(0.5, t - 1.2), x: d * 40, y: y * 2.2 });
+        ballAnchors.push({ t: Math.max(lo, t - 9), x: d * 22, y: y * 4 });
+        ballAnchors.push({ t: Math.max(lo + 0.5, t - 1.2), x: d * 40, y: y * 2.2 });
         ballAnchors.push({ t, x: d * 52.2, y, hold: 4 });
-        ballAnchors.push({ t: Math.min(t + RESTART, END - 5), x: 0, y: 0, hold: 6 });
-        pin(t - L.PRE_ROLL);
-        possessionKP.push([Math.max(0, t - L.PRE_ROLL / 2), (ev.team === kA ? +1 : -1) * 0.55]);
+        ballAnchors.push({ t: Math.min(t + RESTART, cap - 5), x: 0, y: 0, hold: 6 });
+        pin(Math.max(lo, t - L.PRE_ROLL));
+        possessionKP.push([Math.max(lo, t - L.PRE_ROLL / 2), (ev.team === kA ? +1 : -1) * 0.55]);
         possessionKP.push([t, (ev.team === kA ? +1 : -1) * 0.95]);
-        possessionKP.push([Math.min(t + 90, END), 0]);
+        possessionKP.push([Math.min(t + 90, cap), 0]);
       } else if (ev.type === "shot") {
-        ballAnchors.push({ t: Math.max(0, t - 6), x: d * 26, y: y * 3 });
+        ballAnchors.push({ t: Math.max(lo, t - 6), x: d * 26, y: y * 3 });
         ballAnchors.push({ t, x: d * 44, y: y * 1.5, hold: 2 });
-        pin(t - L.PRE_ROLL);
-        possessionKP.push([Math.max(0, t - 30), (ev.team === kA ? +1 : -1) * 0.5]);
-        possessionKP.push([Math.min(t + 30, END), 0]);
+        pin(Math.max(lo, t - L.PRE_ROLL));
+        possessionKP.push([Math.max(lo, t - 30), (ev.team === kA ? +1 : -1) * 0.5]);
+        possessionKP.push([Math.min(t + 30, cap), 0]);
       } else if (ev.type === "penalty") {
         // ボールは PK スポット（ゴールラインから 11m）に据えられ、そこから蹴られる。
         // 決まればゴールへ、外れ/セーブなら枠付近で止まる。
-        ballAnchors.push({ t: Math.max(0, t - 10), x: d * 41.5, y: 0, hold: 7 });
+        ballAnchors.push({ t: Math.max(lo, t - 10), x: d * 41.5, y: 0, hold: 7 });
         if (ev.scored) {
           ballAnchors.push({ t, x: d * 52.2, y, hold: 4 });
-          ballAnchors.push({ t: Math.min(t + RESTART, END - 5), x: 0, y: 0, hold: 6 });
+          ballAnchors.push({ t: Math.min(t + RESTART, cap - 5), x: 0, y: 0, hold: 6 });
         } else {
           ballAnchors.push({ t, x: d * 52.0, y: y * 2.5, hold: 2 });
         }
-        pin(t - L.PRE_ROLL);
-        possessionKP.push([Math.max(0, t - 40), (ev.team === kA ? +1 : -1) * 0.7]);
+        pin(Math.max(lo, t - L.PRE_ROLL));
+        possessionKP.push([Math.max(lo, t - 40), (ev.team === kA ? +1 : -1) * 0.7]);
         possessionKP.push([t, (ev.team === kA ? +1 : -1) * (ev.scored ? 0.95 : 0.6)]);
-        possessionKP.push([Math.min(t + 60, END), 0]);
+        possessionKP.push([Math.min(t + 60, cap), 0]);
       } else if (ev.type === "corner") {
         ballAnchors.push({ t, x: d * 52.4, y: (y > 0 ? 1 : -1) * 33.8, hold: 3 });
-        pin(t - L.PRE_ROLL);
+        pin(Math.max(lo, t - L.PRE_ROLL));
         possessionKP.push([t, (ev.team === kA ? +1 : -1) * 0.7]);
+        // 閉じないと、次の入力が来たときに間の流れがすべて引き直される（本編側は従来どおり）
+        if (inET) possessionKP.push([Math.min(t + 60, cap), 0]);
       }
       gi++;
     }
     events.push({ t: END, type: "fulltime", label: "試合終了" });
+    if (ET && !closed) possessionKP.push([FT, 0]);
     possessionKP.push([END, 0]);
+    if (ET) {
+      const lastReg = ballAnchors.filter((a) => a.t < FT).reduce((a, b) => (b.t >= a.t ? b : a));
+      for (const a of ballAnchors) if (a.t >= FT || a === lastReg) a.out = 12;
+    }
     events.sort((a, b) => a.t - b.t);
     ballAnchors.sort((a, b) => a.t - b.t);
     possessionKP.sort((a, b) => a[0] - b[0]);
@@ -335,7 +373,10 @@
       if (score[ev.team] != null && (ev.type === "goal" || (ev.type === "penalty" && ev.scored))) score[ev.team]++;
 
     const subsActual = { [kA]: [], [kB]: [] };
-    for (const sb of s.subs) if (subsActual[sb.team]) subsActual[sb.team].push({ t: sb.t, min: minLabel(s, sb.t), out: sb.out, in: sb.in });
+    for (const sb of s.subs) if (subsActual[sb.team]) {
+      const t = ET ? settle(sb) : sb.t;
+      subsActual[sb.team].push({ t, min: minLabel(s, t, base.time), out: sb.out, in: sb.in });
+    }
 
     // 試合 ID は入力内容で変える。各層のキャッシュは meta.id で引くので、
     // 内容が変わったのに ID が同じだと**古い世界が返り続ける**（入力しても何も起きない）。
@@ -441,7 +482,14 @@
 
   // 名簿（cfg）の差し替え。入力済みのイベント・交代・時計はそのまま持ち越す。
   // 世界は cfg から作り直されるので、チーム名や選手名を後から直しても記録は消えない。
-  L.withCfg = (s, cfg) => ({ ...s, cfg });
+  // #222: 延長を始める前に「本編の終わり」を過ぎて入れた出来事（設定より長いアディショナルタイム）には
+  // 印を付け、延長を足しても本編の出来事のままにする。印が無いと、同点の得点が延長へ移り、
+  // 延長に入った理由そのものが消える。入れた時刻は残すので、あとから時間を延ばせば元の時刻に戻る。
+  L.withCfg = (s, cfg) => {
+    if (!cfg.extra || s.cfg.extra || s.clock.some((c) => c.p === "h3" || c.p === "h4")) return { ...s, cfg };
+    const end = R.generic.createMatch(s.cfg).time.h2.end, mark = (e) => (e.t > end ? { ...e, late: true } : e);
+    return { ...s, cfg, events: s.events.map(mark), subs: s.subs.map(mark) };
+  };
 
   /* ---------------- 保存・復帰（#181）----------------
      保存の仕組みは作らない。既存のバンドル（scenlib.serializeBundle）へ載せるための
@@ -477,7 +525,7 @@
   // 壁時計の「いま」を 1 回で取る（UI から毎フレーム呼ぶ想定）
   L.stateAt = (s, wallMs) => {
     const match = L.matchOf(s);
-    const t = clamp(L.tAt(s, wallMs), 0, match.time.h2.end);
+    const t = clamp(L.tAt(s, wallMs), 0, R.engine.playedRange(match).t1);
     const E = R.engine;
     const scenario = E.actualScenario(match);
     return { t, match, scenario, state: E.stateAt(match, scenario, t), running: L.isRunning(s) };

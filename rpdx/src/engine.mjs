@@ -137,49 +137,50 @@
     }
     return h || 1;
   };
-  // キャッシュ・キー: outcome の有無で世界（アンカー/イベント）が変わる。
-  // opponentHt（#61 HT修正ハンディ）は「表示・ブレンドの変調」であり世界シード
-  //（scenarioHash→チェーン）には入れない。ただし位置・危険度が変わるため
-  // キャッシュ・キーには含めて衝突を防ぐ。
+  // キャッシュ・キー（#216）: シナリオの**中身すべて**のハッシュ＋outcome の署名。
+  // 項目を手で並べると、あとから足した項目が漏れて古い世界が返る（#182・#196 と同じ型）。
+  // 中身だけで決まるので、書き出して読み戻しても、別の端末でも同じキーになる（#133 の約束）。
+  // 世界シード（scenarioHash → チェーン）とは別物: opponentHt・editAnchors・editBall・能力値や名前の
+  // 上書きは、位置や表示を変えるのでキーには入るが、シードには入れない。
+  // 数えないもの: 並び順・「無い／空」の違いと、世界を変えない名札（id・label・actual・editFrom・
+  // 交代の min・画面が付ける _ 始まりの印）。名札を外すのは決まった場所だけ — チーム記号は自由に
+  // 付けられるので、深い階層まで名前で落とすと、記号が min や _HM のチームの交代が消える。
+  const canon = (v) => {
+    if (Array.isArray(v)) return v.map(canon);
+    if (!v || typeof v !== "object") return v;
+    const o = {};
+    for (const k of Object.keys(v).sort()) {
+      const c = canon(v[k]);
+      if (c == null || c === "" || (typeof c === "object" && !Object.keys(c).length)) continue;
+      o[k] = c;
+    }
+    return o;
+  };
+  const KEY_MAX = 4000;
+  const keyMemo = new Map();               // 書かれたままの文字列 → キー（並べ替えとハッシュを省くだけ）
+  let curSc = null, curKey = "";
   E.scenarioKey = (scenario) => {
-    const ht = scenario && scenario.opponentHt
-      ? `${scenario.opponentHt.team}:${scenario.opponentHt.archetype || ""}:${scenario.opponentHt.staff || 0}:${scenario.opponentHt.stages || 0}`
-      : "";
-    // #83/#123: editAnchors はキャッシュ・キーに含める（位置が変わる）。世界シードには入れない。
-    //   多重編集でも衝突しないよう全アンカー(t/team/no/x/y/σ)の決定論ハッシュ（tソート済み前提）。
-    let ea = "";
-    if (scenario && scenario.editAnchors && scenario.editAnchors.length) {
-      let hh = 9;
-      for (const a of scenario.editAnchors) {
-        hh = (Math.imul(hh, 31) + (Math.round(a.t * 7)
-          ^ N.seedOf(a.team) ^ ((a.no | 0) * 977)
-          ^ (Math.round(a.x * 13 + a.y * 7) | 0)
-          ^ (Math.round((a.sigma || 0) * 11) | 0))) | 0;
-      }
-      ea = "e" + (scenario.editFrom ?? "") + ":" + scenario.editAnchors.length + ":" + (hh >>> 0).toString(36);
+    if (!scenario) return "0|0";
+    if (scenario === curSc) return curKey;
+    const { id, label, actual, outcome, editFrom, ...world } = scenario;
+    const raw = JSON.stringify(world);
+    let k = keyMemo.get(raw);
+    if (k === undefined) {
+      for (const n of Object.keys(world)) if (n[0] === "_") delete world[n];
+      if (world.subs) world.subs = Object.fromEntries(Object.entries(world.subs)
+        .map(([tm, list]) => [tm, (list || []).map(({ min, ...sub }) => sub)]));
+      const c = JSON.stringify(canon(world)), h = (x) => (N.seedOf(x) >>> 0).toString(36);
+      if (keyMemo.size > KEY_MAX) keyMemo.clear();
+      keyMemo.set(raw, k = `${h(c)}.${h("#" + c)}.${c.length.toString(36)}`);   // 独立な 2 本で衝突を避ける
     }
-    // #127: ボール編集もキャッシュ・キーへ（世界シード外）
-    if (scenario && scenario.editBall && scenario.editBall.length) {
-      let hb = 5;
-      for (const b2 of scenario.editBall)
-        hb = (Math.imul(hb, 31) + (Math.round(b2.t * 7) ^ (Math.round(b2.x * 13 + b2.y * 7) | 0))) | 0;
-      ea += "b" + scenario.editBall.length + ":" + (hb >>> 0).toString(36);
-    }
-    // #89: 能力値上書きは危険度/位置(fatigue)に効く → キャッシュ・キーに含める（世界シードには入れない）
-    let ao = "";
-    if (scenario && scenario.attrOverrides) {
-      for (const tm of Object.keys(scenario.attrOverrides).sort())
-        for (const no of Object.keys(scenario.attrOverrides[tm]).sort()) {
-          const o = scenario.attrOverrides[tm][no];
-          ao += tm + no + ":" + ["pac","sta","def","att","tec","aer"].map(k => o[k] ?? "").join(",") + ";";
-        }
-    }
-    let nm = "";
-    if (scenario && scenario.nameOverrides) {
-      for (const tm of Object.keys(scenario.nameOverrides).sort())
-        nm += tm + Object.keys(scenario.nameOverrides[tm]).sort().join(",") + "|";
-    }
-    return `${E.scenarioHash(scenario)}|${scenario && scenario.outcome ? scenario.outcome.sig : 0}|${ht}|${ea}|${ao}|${nm}`;
+    return k + "|" + (outcome ? outcome.sig : 0);
+  };
+  // 1 回の計算の間だけ、キーを使い回す（計算の途中でシナリオは変わらない）。抜けたら必ず元へ戻す
+  const withKey = (scenario, fn) => {
+    if (scenario === curSc) return fn();
+    const ps = curSc, pk = curKey, k = E.scenarioKey(scenario);
+    curSc = scenario; curKey = k;
+    try { return fn(); } finally { curSc = ps; curKey = pk; }
   };
 
   // #61: HT修正力ハンディ — scenario.opponentHt = {team, archetype?|staff/stages/toolShare/fieldShare}
@@ -392,8 +393,8 @@
     if (trackCache.has(key)) return trackCache.get(key);
     const list = [];
     for (const a of ballAnchorsOf(match, scenario)) {
-      list.push({ t: a.t, x: a.x, y: a.y });
-      if (a.hold) list.push({ t: a.t + a.hold, x: a.x, y: a.y });
+      list.push({ t: a.t, x: a.x, y: a.y, out: a.out });
+      if (a.hold) list.push({ t: a.t + a.hold, x: a.x, y: a.y, out: a.out });
     }
     list.sort((a, b) => a.t - b.t);
     trackCache.set(key, list);
@@ -429,14 +430,6 @@
   // 注意: lineComputing 中はライン同期/ランが無効化された「別の値」になるため
   // キーに含めて分離する（混ぜると再帰ガードが壊れる）。
   const basePosCache = new Map();
-  // シナリオ→短トークン（ホットパスで scenarioHash の再計算を避ける）
-  const scenTokMap = new WeakMap();
-  let scenTokSeq = 0;
-  const scenTok = (sc) => {
-    let tok = scenTokMap.get(sc);
-    if (tok === undefined) { tok = ++scenTokSeq; scenTokMap.set(sc, tok); }
-    return tok;
-  };
   const basePosOf = (match, scenario, team, no, slot, t) => {
     // chainBuilding 中はラン(#30)が無効化された「別の値」— メモを迂回して混入を防ぐ
     // （チェーン構築はシナリオ毎に1回きり・キャッシュ済みなのでメモ価値も低い）
@@ -447,7 +440,8 @@
         P: E.possessionAt(match, t, scenario), ballS: E.ballSlowAt(match, t),
       });
     }
-    const key = scenTok(scenario) + "|" + team + no + "|" + slot.id + "|" + t + "|" + (lineComputing ? 1 : 0);
+    // #216: 物体の番号で引くと、同じ物体へ outcome を後から付けたとき（SIM.attach）古い位置が返る
+    const key = match.meta.id + "|" + E.scenarioKey(scenario) + "|" + team + no + "|" + slot.id + "|" + t + "|" + (lineComputing ? 1 : 0);
     const hit = basePosCache.get(key);
     if (hit !== undefined) return hit;
     const half = E.halfOf(match, t);
@@ -564,7 +558,8 @@
     return out;
   };
 
-  const buildChain = (match, scenario) => {
+  const buildChain = (match, scenario) => withKey(scenario, () => chainOf(match, scenario));
+  const chainOf = (match, scenario) => {
     const key = match.meta.id + "|" + E.scenarioKey(scenario);
     if (chainCache.has(key)) return chainCache.get(key);
     chainBuilding = true;   // 生成中はチェーン由来アンカーを参照しない（循環回避・決定論）
@@ -1081,6 +1076,9 @@
     let scenario, t;
     if (typeof a === "number") { t = a; scenario = b || E.actualScenario(match); }
     else { scenario = a || E.actualScenario(match); t = b; }
+    return withKey(scenario, () => ballOf(match, scenario, t));
+  };
+  const ballOf = (match, scenario, t) => {
     const track = buildBallTrack(match, scenario);
     const n = track.length;
     let pos, segLen = 0, segSpeed = 0, zChain = null, free = 0;
@@ -1104,10 +1102,12 @@
         pos = { x: lerp(a2.x, b2.x, u), y: lerp(a2.y, b2.y, u) };
       } else {
         // 長い区間: アンカー → チェーン（保持者の足元） → アンカー
-        const W = 10;
+        // 離れるときの秒数は、アンカーに out があればそれに従う（#222: 最後のアンカーは 12 秒で離れるので、
+        // あとから次のアンカーが足されても、既に見た離れ方が変わらないようにする）
+        const W = 10, Wo = a2.out || W;
         const f = chainBall(match, scenario, t);
-        if (t < a2.t + W) {
-          const u = N.smooth((t - a2.t) / W);
+        if (t < a2.t + Wo) {
+          const u = N.smooth((t - a2.t) / Wo);
           pos = { x: lerp(a2.x, f.x, u), y: lerp(a2.y, f.y, u) };
           free = u;
         } else if (t > b2.t - W) {
@@ -1766,6 +1766,9 @@
   let stateMemo = null;
   E.stateAt = (match, scenario, t) => {
     scenario = scenario || E.actualScenario(match);
+    return withKey(scenario, () => stateAtOf(match, scenario, t));
+  };
+  const stateAtOf = (match, scenario, t) => {
     const range = E.playedRange(match);
     t = clamp(t, range.t0, range.t1);
     const memoKey = match.meta.id + "|" + E.scenarioKey(scenario) + "|" + t;
@@ -1931,6 +1934,9 @@
   // 特定選手の位置を直接評価（退場アニメ始点・軌跡・距離積分）
   E.stateFrozenPos = (match, scenario, team, no, t) => {
     scenario = scenario || E.actualScenario(match);
+    return withKey(scenario, () => frozenPosOf(match, scenario, team, no, t));
+  };
+  const frozenPosOf = (match, scenario, team, no, t) => {
     const half = E.halfOf(match, t - 0.01);
     const dir = match.dir[team][half === 1 ? "h1" : "h2"];
     const roster = E.rosterAt(match, scenario, team, t - 0.01);
@@ -1957,7 +1963,7 @@
   /* --------------------------- 走行距離・速度 --------------------------- */
   const distCache = new Map();
   E.distanceCovered = (match, scenario, team, no, t) => {
-    const key = `${E.scenarioKey(scenario)}|${team}|${no}`;
+    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${team}|${no}`;
     let arr = distCache.get(key);
     const STEP = 1;   // 最速オクターブ(3.1s)を確実にサンプル
     if (!arr) { arr = { ts: [0], ds: [0] }; distCache.set(key, arr); }

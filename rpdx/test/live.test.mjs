@@ -734,3 +734,126 @@ test("#199 蓄積: 文書の書かれ方が違っても数えられる", () => {
   assert.equal(c[0].total, 1);
   assert.equal(L.playerKey(), "?／?");
 });
+
+/* ---------------------------------------------------------------------------
+   #222 延長で入力した出来事が、入力した時刻に記録される。
+   後半の終わりを「試合の終わり」と決め打ちしていたため、延長の得点・シュート・CK・PK が
+   すべて 90:00 に詰め込まれ、攻める向きも延長後半だけ逆だった。
+   --------------------------------------------------------------------------- */
+const xcfg = () => ({ ...cfg(), extra: true, added3: 2, added4: 3 });
+const posAt = (m, t) => { const st = E.stateAt(m, E.actualScenario(m), t);
+  return st.players.map((p) => `${p.team}${p.no}:${p.x},${p.y}`).join("|") + JSON.stringify(st.ball); };
+
+test("#222 延長: 入力した出来事は、入力した時刻と攻める向きで記録される", () => {
+  const time = L.matchOf(L.create(xcfg())).time;
+  for (const type of ["goal", "shot", "corner", "penalty"]) for (const team of ["TMA", "TMB"]) for (const h of ["h2", "h3", "h4"]) {
+    const t = time[h].start + 500;
+    const m = L.matchOf(L.withEvent(L.create(xcfg()), { t, type, team, no: 9, ...(type === "penalty" ? { scored: true } : {}) }));
+    const ev = m.events.find((e) => e.type === type);
+    assert.equal(ev.t, t, `${type} ${h}: 時刻がずれた`);
+    // 向きは halfOf に頼らず、そのチームの GK がいる側の逆から求める
+    const st = E.stateAt(m, E.actualScenario(m), t), gk = st.players.find((p) => p.team === team && p.role === "GK" && p.onPitch);
+    assert.ok(st.ball.x * -Math.sign(gk.x) > 40, `${type} ${team} ${h}: 相手ゴール側に無い（x=${st.ball.x.toFixed(1)}）`);
+  }
+});
+
+test("#222 延長: 区切りの印と分の表示が、延長の時計に合う", () => {
+  const m = L.matchOf(L.create(xcfg())), at = (type) => m.events.filter((e) => e.type === type).map((e) => e.t);
+  assert.deepEqual(at("fulltime"), [m.time.h4.end], "試合終了は延長後半の終わり");
+  assert.deepEqual(at("kickoff"), [0, m.time.h2.start, m.time.h3.start, m.time.h4.start]);
+  assert.ok(m.events.filter((e) => e.type === "kickoff" && e.t >= m.time.h3.start).every((e) => !e.team),
+    "延長でどちらが蹴ったかは入力に無い — 記録のように書かない");
+  for (const [h, min] of [["h3", "98'"], ["h4", "113'"]])
+    assert.equal(L.withEvent(L.create(xcfg()), { t: m.time[h].start + 500, type: "goal", team: "TMA", no: 9 }).events[0].min, min);
+  // 延長なしは従来どおり
+  const p = L.matchOf(L.create(cfg()));
+  assert.deepEqual(p.events.map((e) => [e.t, e.type]), [[0, "kickoff"], [p.time.h2.start, "halftime"], [p.time.h2.start, "kickoff"], [p.time.h2.end, "fulltime"]]);
+});
+
+test("#222 因果: 延長で入力しても、あとから延長を足しても、既に見た世界は変わらない", () => {
+  // 終盤の得点（余韻が本編の終わりに掛かる）を含めて確かめる
+  const late = (c) => { const FT = L.matchOf(L.create(c)).time.h2.end; return L.withEvent(L.create(c), { t: FT - 40, type: "goal", team: "TMB", no: 9 }); };
+  const plain = L.matchOf(late(cfg())), ext = L.matchOf(late(xcfg())), FT = plain.time.h2.end;
+  for (const t of [600, 3000, FT - 200, FT - L.PRE_ROLL]) assert.equal(posAt(ext, t), posAt(plain, t), `延長を足したら t=${t} が変わった`);
+  const T3 = ext.time.h3.start + 500, more = L.matchOf(L.withEvent(late(xcfg()), { t: T3, type: "goal", team: "TMA", no: 9 }));
+  for (const t of [600, FT - 200, FT + 60, T3 - L.PRE_ROLL - 10]) assert.equal(posAt(more, t), posAt(ext, t), `延長の得点で t=${t} が変わった`);
+  assert.notEqual(posAt(more, T3 - 5), posAt(ext, T3 - 5), "得点の直前は反応する");
+});
+
+// 選手も球も 1/1000 mm より動かない（小数の丸めの差だけを許す）
+const sameAt = (m1, m2, t, msg) => {
+  const [p, q] = [m1, m2].map((m) => { const st = E.stateAt(m, E.actualScenario(m), t); return [...st.players.map((x) => [`${x.team}${x.no}`, x.x, x.y]), ["球", st.ball.x, st.ball.y]]; });
+  assert.deepEqual(p.map((x) => x[0]), q.map((x) => x[0]), msg);
+  const d = Math.max(...p.map((x, i) => Math.hypot(x[1] - q[i][1], x[2] - q[i][2])));
+  assert.ok(d < 1e-6, `${msg}（${d.toFixed(3)}m）`);
+};
+
+test("#222 因果: 延長を足しても、延長で何を入力しても、本編は変わらない（コーナー・シュート・PK のあとも）", () => {
+  const FT = L.matchOf(L.create(cfg())).time.h2.end, mk = (c, evs) => L.matchOf(evs.reduce((s, e) => L.withEvent(s, { team: "TMA", no: 9, scored: true, ...e }), L.create(c)));
+  for (const type of ["corner", "shot", "goal", "penalty"]) for (const t0 of [4000, FT - 200]) {
+    const reg = [{ t: t0, type }], a = mk(cfg(), reg), b = mk(xcfg(), reg);
+    const c = mk(xcfg(), [...reg, { t: FT + 20, type: "goal", team: "TMB" }, { t: FT + 400, type: "corner" }]);
+    for (const t of [t0 - 5, t0 + 5, t0 + 11, t0 + 60, (t0 + FT) / 2, FT - L.PRE_ROLL].filter((x) => x <= FT - L.PRE_ROLL)) {
+      sameAt(b, a, t, `${type}@${t0}: 延長を足したら t=${t} が変わった`);
+      sameAt(c, a, t, `${type}@${t0}: 延長の入力で t=${t} が変わった`);
+    }
+  }
+});
+
+test("#222 延長のコーナーのあとに次の出来事を入れても、その間は変わらない", () => {
+  const h3 = L.matchOf(L.create(xcfg())).time.h3.start, s = L.withEvent(L.create(xcfg()), { t: h3 + 100, type: "corner", team: "TMA" });
+  const a = L.matchOf(s), b = L.matchOf(L.withEvent(s, { t: h3 + 800, type: "goal", team: "TMB", no: 9 }));
+  for (const t of [h3 + 105, h3 + 111, h3 + 300, h3 + 800 - L.PRE_ROLL - 10]) sameAt(b, a, t, `t=${t} が変わった`);
+});
+
+test("#222 本編の終わりを過ぎて入れた得点は、延長を足しても本編の得点のまま", () => {
+  const FT = L.matchOf(L.create(cfg())).time.h2.end;
+  let s = L.withEvent(L.create(cfg()), { t: 1000, type: "goal", team: "TMA", no: 9 });
+  s = L.withEvent(s, { t: FT + 120, type: "goal", team: "TMB", no: 9 });     // 設定より長いアディショナルタイム
+  const x = L.withCfg(s, xcfg()), m = L.matchOf(x), g = m.events.filter((e) => e.type === "goal")[1];
+  assert.equal(E.periodOf(m, g.t), 2, "延長の得点になった");
+  assert.deepEqual(E.scoreAt(m, FT), { TMA: 1, TMB: 1 }, "延長に入った理由（同点）が消えた");
+  // あとからアディショナルタイムを延ばせば、入れた時刻どおりに戻る
+  const m9 = L.matchOf(L.withCfg(x, { ...xcfg(), added2: 9 }));
+  assert.equal(m9.events.filter((e) => e.type === "goal")[1].t, FT + 120);
+  // 延長で入れた出来事は、延長を一度外して付け直しても失われない
+  let y = L.withClock(L.create(xcfg()), "start", T0);
+  y = L.startSecondHalf({ ...y, clock: [...y.clock, { wall: T0, t: FT, rate: 0, p: "h2", h2: true }] }, L.matchOf(y), T0 + 1000);
+  y = L.withEvent(y, { t: FT + 500, type: "goal", team: "TMA", no: 9 });
+  const z = L.withCfg(L.withCfg(y, cfg()), xcfg());
+  assert.equal(L.matchOf(z).events.find((e) => e.type === "goal").t, FT + 500);
+});
+
+test("#222 区切りで止まっている間の入力は、終わったばかりのピリオドに入る", () => {
+  const time = L.matchOf(L.create(xcfg())).time;
+  for (const [h, per] of [["h3", 2], ["h4", 3]]) {
+    const m = L.matchOf(L.withEvent(L.create(xcfg()), { t: time[h].start, type: "goal", team: "TMA", no: 9 })), g = m.events.find((e) => e.type === "goal");
+    assert.equal(E.periodOf(m, g.t), per, `${h} の開始時刻ちょうどの入力`);
+  }
+});
+
+test("#222 ライブの現在の様子が、延長の時刻まで進む", () => {
+  const m = L.matchOf(L.create(xcfg())), s = { ...L.create(xcfg()), clock: [{ wall: T0, t: m.time.h3.start + 300, rate: 0, p: "h3" }] };
+  assert.equal(L.stateAt(s, T0).state?.t ?? L.stateAt(s, T0).t, m.time.h3.start + 300);
+});
+
+test("#222 終了間際の得点のあとの動きは、延長を足しても変わらない", () => {
+  const FT = L.matchOf(L.create(cfg())).time.h2.end, mk = (c) => L.matchOf(L.withEvent(L.create(c), { t: FT - 40, type: "goal", team: "TMB", no: 9 }));
+  const a = mk(cfg()), b = mk(xcfg());
+  // 最後の十数秒は、終わりの時刻で打ち切られていたパスが続くので変わってよい（PRE_ROLL の範囲内）
+  for (const t of [FT - 38, FT - 32, FT - 28, FT - 20]) sameAt(b, a, t, `延長を足したら t=FT${t - FT} が変わった`);
+});
+
+test("#222 延長の前半・後半は、中央の球から始まる", () => {
+  const m = L.matchOf(L.withEvent(L.create(xcfg()), { t: 4000, type: "shot", team: "TMA", no: 9 }));
+  for (const h of ["h3", "h4"]) for (const dt of [0, 3, 6]) {
+    const b = E.stateAt(m, E.actualScenario(m), m.time[h].start + dt).ball;
+    assert.ok(Math.hypot(b.x, b.y) < 1, `${h} の開始 ${dt} 秒後に球が中央に無い（${b.x.toFixed(1)}, ${b.y.toFixed(1)}）`);
+  }
+});
+
+test("#222 直す前に保存した延長の記録も、開き直すと分の表示が時計に合う", () => {
+  const h3 = L.matchOf(L.create(xcfg())).time.h3.start, old = L.toObj(L.withEvent(L.create(xcfg()), { t: h3 + 500, type: "goal", team: "TMA", no: 9, min: "103'" }));
+  const m = L.matchOf(L.fromObj(JSON.parse(JSON.stringify(old)))), g = m.events.find((e) => e.type === "goal");
+  assert.equal(g.min, "98'"); assert.match(E.clockAt(m, g.t).disp, /^98:/);
+});

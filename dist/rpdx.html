@@ -2894,49 +2894,50 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     }
     return h || 1;
   };
-  // キャッシュ・キー: outcome の有無で世界（アンカー/イベント）が変わる。
-  // opponentHt（#61 HT修正ハンディ）は「表示・ブレンドの変調」であり世界シード
-  //（scenarioHash→チェーン）には入れない。ただし位置・危険度が変わるため
-  // キャッシュ・キーには含めて衝突を防ぐ。
+  // キャッシュ・キー（#216）: シナリオの**中身すべて**のハッシュ＋outcome の署名。
+  // 項目を手で並べると、あとから足した項目が漏れて古い世界が返る（#182・#196 と同じ型）。
+  // 中身だけで決まるので、書き出して読み戻しても、別の端末でも同じキーになる（#133 の約束）。
+  // 世界シード（scenarioHash → チェーン）とは別物: opponentHt・editAnchors・editBall・能力値や名前の
+  // 上書きは、位置や表示を変えるのでキーには入るが、シードには入れない。
+  // 数えないもの: 並び順・「無い／空」の違いと、世界を変えない名札（id・label・actual・editFrom・
+  // 交代の min・画面が付ける _ 始まりの印）。名札を外すのは決まった場所だけ — チーム記号は自由に
+  // 付けられるので、深い階層まで名前で落とすと、記号が min や _HM のチームの交代が消える。
+  const canon = (v) => {
+    if (Array.isArray(v)) return v.map(canon);
+    if (!v || typeof v !== "object") return v;
+    const o = {};
+    for (const k of Object.keys(v).sort()) {
+      const c = canon(v[k]);
+      if (c == null || c === "" || (typeof c === "object" && !Object.keys(c).length)) continue;
+      o[k] = c;
+    }
+    return o;
+  };
+  const KEY_MAX = 4000;
+  const keyMemo = new Map();               // 書かれたままの文字列 → キー（並べ替えとハッシュを省くだけ）
+  let curSc = null, curKey = "";
   E.scenarioKey = (scenario) => {
-    const ht = scenario && scenario.opponentHt
-      ? `${scenario.opponentHt.team}:${scenario.opponentHt.archetype || ""}:${scenario.opponentHt.staff || 0}:${scenario.opponentHt.stages || 0}`
-      : "";
-    // #83/#123: editAnchors はキャッシュ・キーに含める（位置が変わる）。世界シードには入れない。
-    //   多重編集でも衝突しないよう全アンカー(t/team/no/x/y/σ)の決定論ハッシュ（tソート済み前提）。
-    let ea = "";
-    if (scenario && scenario.editAnchors && scenario.editAnchors.length) {
-      let hh = 9;
-      for (const a of scenario.editAnchors) {
-        hh = (Math.imul(hh, 31) + (Math.round(a.t * 7)
-          ^ N.seedOf(a.team) ^ ((a.no | 0) * 977)
-          ^ (Math.round(a.x * 13 + a.y * 7) | 0)
-          ^ (Math.round((a.sigma || 0) * 11) | 0))) | 0;
-      }
-      ea = "e" + (scenario.editFrom ?? "") + ":" + scenario.editAnchors.length + ":" + (hh >>> 0).toString(36);
+    if (!scenario) return "0|0";
+    if (scenario === curSc) return curKey;
+    const { id, label, actual, outcome, editFrom, ...world } = scenario;
+    const raw = JSON.stringify(world);
+    let k = keyMemo.get(raw);
+    if (k === undefined) {
+      for (const n of Object.keys(world)) if (n[0] === "_") delete world[n];
+      if (world.subs) world.subs = Object.fromEntries(Object.entries(world.subs)
+        .map(([tm, list]) => [tm, (list || []).map(({ min, ...sub }) => sub)]));
+      const c = JSON.stringify(canon(world)), h = (x) => (N.seedOf(x) >>> 0).toString(36);
+      if (keyMemo.size > KEY_MAX) keyMemo.clear();
+      keyMemo.set(raw, k = `${h(c)}.${h("#" + c)}.${c.length.toString(36)}`);   // 独立な 2 本で衝突を避ける
     }
-    // #127: ボール編集もキャッシュ・キーへ（世界シード外）
-    if (scenario && scenario.editBall && scenario.editBall.length) {
-      let hb = 5;
-      for (const b2 of scenario.editBall)
-        hb = (Math.imul(hb, 31) + (Math.round(b2.t * 7) ^ (Math.round(b2.x * 13 + b2.y * 7) | 0))) | 0;
-      ea += "b" + scenario.editBall.length + ":" + (hb >>> 0).toString(36);
-    }
-    // #89: 能力値上書きは危険度/位置(fatigue)に効く → キャッシュ・キーに含める（世界シードには入れない）
-    let ao = "";
-    if (scenario && scenario.attrOverrides) {
-      for (const tm of Object.keys(scenario.attrOverrides).sort())
-        for (const no of Object.keys(scenario.attrOverrides[tm]).sort()) {
-          const o = scenario.attrOverrides[tm][no];
-          ao += tm + no + ":" + ["pac","sta","def","att","tec","aer"].map(k => o[k] ?? "").join(",") + ";";
-        }
-    }
-    let nm = "";
-    if (scenario && scenario.nameOverrides) {
-      for (const tm of Object.keys(scenario.nameOverrides).sort())
-        nm += tm + Object.keys(scenario.nameOverrides[tm]).sort().join(",") + "|";
-    }
-    return `${E.scenarioHash(scenario)}|${scenario && scenario.outcome ? scenario.outcome.sig : 0}|${ht}|${ea}|${ao}|${nm}`;
+    return k + "|" + (outcome ? outcome.sig : 0);
+  };
+  // 1 回の計算の間だけ、キーを使い回す（計算の途中でシナリオは変わらない）。抜けたら必ず元へ戻す
+  const withKey = (scenario, fn) => {
+    if (scenario === curSc) return fn();
+    const ps = curSc, pk = curKey, k = E.scenarioKey(scenario);
+    curSc = scenario; curKey = k;
+    try { return fn(); } finally { curSc = ps; curKey = pk; }
   };
 
   // #61: HT修正力ハンディ — scenario.opponentHt = {team, archetype?|staff/stages/toolShare/fieldShare}
@@ -3149,8 +3150,8 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     if (trackCache.has(key)) return trackCache.get(key);
     const list = [];
     for (const a of ballAnchorsOf(match, scenario)) {
-      list.push({ t: a.t, x: a.x, y: a.y });
-      if (a.hold) list.push({ t: a.t + a.hold, x: a.x, y: a.y });
+      list.push({ t: a.t, x: a.x, y: a.y, out: a.out });
+      if (a.hold) list.push({ t: a.t + a.hold, x: a.x, y: a.y, out: a.out });
     }
     list.sort((a, b) => a.t - b.t);
     trackCache.set(key, list);
@@ -3186,14 +3187,6 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   // 注意: lineComputing 中はライン同期/ランが無効化された「別の値」になるため
   // キーに含めて分離する（混ぜると再帰ガードが壊れる）。
   const basePosCache = new Map();
-  // シナリオ→短トークン（ホットパスで scenarioHash の再計算を避ける）
-  const scenTokMap = new WeakMap();
-  let scenTokSeq = 0;
-  const scenTok = (sc) => {
-    let tok = scenTokMap.get(sc);
-    if (tok === undefined) { tok = ++scenTokSeq; scenTokMap.set(sc, tok); }
-    return tok;
-  };
   const basePosOf = (match, scenario, team, no, slot, t) => {
     // chainBuilding 中はラン(#30)が無効化された「別の値」— メモを迂回して混入を防ぐ
     // （チェーン構築はシナリオ毎に1回きり・キャッシュ済みなのでメモ価値も低い）
@@ -3204,7 +3197,8 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
         P: E.possessionAt(match, t, scenario), ballS: E.ballSlowAt(match, t),
       });
     }
-    const key = scenTok(scenario) + "|" + team + no + "|" + slot.id + "|" + t + "|" + (lineComputing ? 1 : 0);
+    // #216: 物体の番号で引くと、同じ物体へ outcome を後から付けたとき（SIM.attach）古い位置が返る
+    const key = match.meta.id + "|" + E.scenarioKey(scenario) + "|" + team + no + "|" + slot.id + "|" + t + "|" + (lineComputing ? 1 : 0);
     const hit = basePosCache.get(key);
     if (hit !== undefined) return hit;
     const half = E.halfOf(match, t);
@@ -3321,7 +3315,8 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     return out;
   };
 
-  const buildChain = (match, scenario) => {
+  const buildChain = (match, scenario) => withKey(scenario, () => chainOf(match, scenario));
+  const chainOf = (match, scenario) => {
     const key = match.meta.id + "|" + E.scenarioKey(scenario);
     if (chainCache.has(key)) return chainCache.get(key);
     chainBuilding = true;   // 生成中はチェーン由来アンカーを参照しない（循環回避・決定論）
@@ -3838,6 +3833,9 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     let scenario, t;
     if (typeof a === "number") { t = a; scenario = b || E.actualScenario(match); }
     else { scenario = a || E.actualScenario(match); t = b; }
+    return withKey(scenario, () => ballOf(match, scenario, t));
+  };
+  const ballOf = (match, scenario, t) => {
     const track = buildBallTrack(match, scenario);
     const n = track.length;
     let pos, segLen = 0, segSpeed = 0, zChain = null, free = 0;
@@ -3861,10 +3859,12 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
         pos = { x: lerp(a2.x, b2.x, u), y: lerp(a2.y, b2.y, u) };
       } else {
         // 長い区間: アンカー → チェーン（保持者の足元） → アンカー
-        const W = 10;
+        // 離れるときの秒数は、アンカーに out があればそれに従う（#222: 最後のアンカーは 12 秒で離れるので、
+        // あとから次のアンカーが足されても、既に見た離れ方が変わらないようにする）
+        const W = 10, Wo = a2.out || W;
         const f = chainBall(match, scenario, t);
-        if (t < a2.t + W) {
-          const u = N.smooth((t - a2.t) / W);
+        if (t < a2.t + Wo) {
+          const u = N.smooth((t - a2.t) / Wo);
           pos = { x: lerp(a2.x, f.x, u), y: lerp(a2.y, f.y, u) };
           free = u;
         } else if (t > b2.t - W) {
@@ -4523,6 +4523,9 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   let stateMemo = null;
   E.stateAt = (match, scenario, t) => {
     scenario = scenario || E.actualScenario(match);
+    return withKey(scenario, () => stateAtOf(match, scenario, t));
+  };
+  const stateAtOf = (match, scenario, t) => {
     const range = E.playedRange(match);
     t = clamp(t, range.t0, range.t1);
     const memoKey = match.meta.id + "|" + E.scenarioKey(scenario) + "|" + t;
@@ -4688,6 +4691,9 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   // 特定選手の位置を直接評価（退場アニメ始点・軌跡・距離積分）
   E.stateFrozenPos = (match, scenario, team, no, t) => {
     scenario = scenario || E.actualScenario(match);
+    return withKey(scenario, () => frozenPosOf(match, scenario, team, no, t));
+  };
+  const frozenPosOf = (match, scenario, team, no, t) => {
     const half = E.halfOf(match, t - 0.01);
     const dir = match.dir[team][half === 1 ? "h1" : "h2"];
     const roster = E.rosterAt(match, scenario, team, t - 0.01);
@@ -4714,7 +4720,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   /* --------------------------- 走行距離・速度 --------------------------- */
   const distCache = new Map();
   E.distanceCovered = (match, scenario, team, no, t) => {
-    const key = `${E.scenarioKey(scenario)}|${team}|${no}`;
+    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${team}|${no}`;
     let arr = distCache.get(key);
     const STEP = 1;   // 最速オクターブ(3.1s)を確実にサンプル
     if (!arr) { arr = { ts: [0], ds: [0] }; distCache.set(key, arr); }
@@ -5210,7 +5216,9 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   };
   // 非同期チャンク版（UI用: フレームを塞がない）
   D.curveAsync = (match, scenario, opts, onProgress, onDone) => {
-    scenario = scenario || E.actualScenario(match);
+    // #216: 分割して計算するあいだに SIM.attach が同じ物体へ結果を書くと、前後の世界が混ざった曲線が
+    // 「結果なし」のキーで残る。始めた時点の写しで最後まで計算する。
+    scenario = { ...(scenario || E.actualScenario(match)) };
     const step = opts.step || 6;
     const key = curveKey(match, scenario, step, opts);
     if (curveCache.has(key)) { onDone(curveCache.get(key)); return; }
@@ -8623,8 +8631,14 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     return out.sort((a, b) => (a.team < b.team ? -1 : a.team > b.team ? 1 : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   };
 
-  const minLabel = (s, t) => {
+  const minLabel = (s, t, time) => {
     const h2 = 2700 + (s.cfg.added1 ?? 2) * 60;
+    // #222: 延長は後半の続きではなく、延長前半 90'・延長後半 105' から数える
+    if (s.cfg.extra) {
+      time = time || R.generic.createMatch(s.cfg).time;
+      const p = R.engine.periodOf({ time }, t);
+      if (p >= 3) { const q = p === 3 ? time.h3 : time.h4; return `${Math.floor((q.clock0 + t - q.start) / 60)}'`; }
+    }
     const m = t < h2 ? Math.floor(t / 60) : 45 + Math.floor((t - h2) / 60);
     return `${m}'`;
   };
@@ -8637,7 +8651,19 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     const G = R.generic, N = R.noise;
     const base = G.createMatch(s.cfg);                    // 既定の世界（骨格・時間・方向）
     const kA = base.teamOrder[0], kB = base.teamOrder[1];
-    const H2 = base.time.h2.start, END = base.time.h2.end;
+    // #222: 終わりは「最後のピリオドの終わり」。後半の終わりに決め打ちすると、延長で入力した
+    // 出来事がすべて 90:00 に詰め込まれる。
+    const H2 = base.time.h2.start, FT = base.time.h2.end, END = R.engine.playedRange(base).t1;
+    const ET = !!base.time.h3;
+    // 本編と延長は FT で切り離す。本編の余韻は FT で閉じ、延長の出来事は FT より前へ効かせない。
+    // こうしないと、延長を足したり延長で入力したりしたときに、既に見た本編が変わる（#177 の約束）。
+    const settle = (e) => {
+      let t = clamp(e.t, 0, END);
+      if (!ET) return t;
+      if (e.late) t = Math.min(t, FT);
+      // 区切りで止まっている間の入力は、終わったばかりのピリオドの出来事
+      return t === FT || (base.time.h4 && t === base.time.h4.start) ? t - 1e-3 : t;
+    };
     const seed = N.seedOf((s.cfg.seed || kA + kB) + "|live");
 
     const events = [
@@ -8646,6 +8672,16 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
       { t: H2, type: "kickoff", team: kB, label: "後半開始" },
     ];
     const ballAnchors = [{ t: 0, x: 0, y: 0, hold: 6 }, { t: H2, x: 0, y: 0, hold: 6 }];
+    // 延長のキックオフ。どちらが蹴るかは抽選で決まり、入力にも無いので、チームは書かない（事実に見せない）
+    if (ET) {
+      events.push({ t: FT, type: "halftime", label: "後半終了 — 延長へ" }, { t: FT, type: "kickoff", label: "延長前半開始" });
+      ballAnchors.push({ t: FT, x: 0, y: 0, hold: 6 });
+    }
+    if (base.time.h4) {
+      const H4 = base.time.h4.start;
+      events.push({ t: H4, type: "halftime", label: "延長前半終了" }, { t: H4, type: "kickoff", label: "延長後半開始" });
+      ballAnchors.push({ t: H4, x: 0, y: 0, hold: 6 });
+    }
     const possessionKP = [[0, 0]];
 
     // 過去を書き換えないための要: 起伏を足す前に「PRE_ROLL 秒前の現在値」で曲線を留める。
@@ -8658,50 +8694,60 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
       return tc;
     };
 
-    let gi = 0;
-    for (const ev of s.events) {
-      const t = clamp(ev.t, 0, END);
-      events.push({ ...ev, t });
-      const d = base.dir[ev.team] ? base.dir[ev.team][t < H2 ? "h1" : "h2"] : 1;
+    let gi = 0, closed = false;
+    const list = s.events.map((ev) => ({ ev, t: settle(ev) }));
+    if (ET) list.sort((a, b) => a.t - b.t);
+    for (const { ev, t } of list) {
+      const inET = ET && t > FT, lo = inET ? FT : 0, cap = inET ? END : FT;
+      if (inET && !closed) { possessionKP.push([FT, 0]); closed = true; }
+      events.push({ ...ev, t, ...(inET ? { min: minLabel(s, t, base.time) } : {}) });
+      const d = base.dir[ev.team] ? base.dir[ev.team][R.engine.halfOf(base, t) === 1 ? "h1" : "h2"] : 1;
       const y = (N.hash2(seed, 601 + gi) * 2 - 1) * 3;
       if (ev.type === "goal") {
-        ballAnchors.push({ t: Math.max(0, t - 9), x: d * 22, y: y * 4 });
-        ballAnchors.push({ t: Math.max(0.5, t - 1.2), x: d * 40, y: y * 2.2 });
+        ballAnchors.push({ t: Math.max(lo, t - 9), x: d * 22, y: y * 4 });
+        ballAnchors.push({ t: Math.max(lo + 0.5, t - 1.2), x: d * 40, y: y * 2.2 });
         ballAnchors.push({ t, x: d * 52.2, y, hold: 4 });
-        ballAnchors.push({ t: Math.min(t + RESTART, END - 5), x: 0, y: 0, hold: 6 });
-        pin(t - L.PRE_ROLL);
-        possessionKP.push([Math.max(0, t - L.PRE_ROLL / 2), (ev.team === kA ? +1 : -1) * 0.55]);
+        ballAnchors.push({ t: Math.min(t + RESTART, cap - 5), x: 0, y: 0, hold: 6 });
+        pin(Math.max(lo, t - L.PRE_ROLL));
+        possessionKP.push([Math.max(lo, t - L.PRE_ROLL / 2), (ev.team === kA ? +1 : -1) * 0.55]);
         possessionKP.push([t, (ev.team === kA ? +1 : -1) * 0.95]);
-        possessionKP.push([Math.min(t + 90, END), 0]);
+        possessionKP.push([Math.min(t + 90, cap), 0]);
       } else if (ev.type === "shot") {
-        ballAnchors.push({ t: Math.max(0, t - 6), x: d * 26, y: y * 3 });
+        ballAnchors.push({ t: Math.max(lo, t - 6), x: d * 26, y: y * 3 });
         ballAnchors.push({ t, x: d * 44, y: y * 1.5, hold: 2 });
-        pin(t - L.PRE_ROLL);
-        possessionKP.push([Math.max(0, t - 30), (ev.team === kA ? +1 : -1) * 0.5]);
-        possessionKP.push([Math.min(t + 30, END), 0]);
+        pin(Math.max(lo, t - L.PRE_ROLL));
+        possessionKP.push([Math.max(lo, t - 30), (ev.team === kA ? +1 : -1) * 0.5]);
+        possessionKP.push([Math.min(t + 30, cap), 0]);
       } else if (ev.type === "penalty") {
         // ボールは PK スポット（ゴールラインから 11m）に据えられ、そこから蹴られる。
         // 決まればゴールへ、外れ/セーブなら枠付近で止まる。
-        ballAnchors.push({ t: Math.max(0, t - 10), x: d * 41.5, y: 0, hold: 7 });
+        ballAnchors.push({ t: Math.max(lo, t - 10), x: d * 41.5, y: 0, hold: 7 });
         if (ev.scored) {
           ballAnchors.push({ t, x: d * 52.2, y, hold: 4 });
-          ballAnchors.push({ t: Math.min(t + RESTART, END - 5), x: 0, y: 0, hold: 6 });
+          ballAnchors.push({ t: Math.min(t + RESTART, cap - 5), x: 0, y: 0, hold: 6 });
         } else {
           ballAnchors.push({ t, x: d * 52.0, y: y * 2.5, hold: 2 });
         }
-        pin(t - L.PRE_ROLL);
-        possessionKP.push([Math.max(0, t - 40), (ev.team === kA ? +1 : -1) * 0.7]);
+        pin(Math.max(lo, t - L.PRE_ROLL));
+        possessionKP.push([Math.max(lo, t - 40), (ev.team === kA ? +1 : -1) * 0.7]);
         possessionKP.push([t, (ev.team === kA ? +1 : -1) * (ev.scored ? 0.95 : 0.6)]);
-        possessionKP.push([Math.min(t + 60, END), 0]);
+        possessionKP.push([Math.min(t + 60, cap), 0]);
       } else if (ev.type === "corner") {
         ballAnchors.push({ t, x: d * 52.4, y: (y > 0 ? 1 : -1) * 33.8, hold: 3 });
-        pin(t - L.PRE_ROLL);
+        pin(Math.max(lo, t - L.PRE_ROLL));
         possessionKP.push([t, (ev.team === kA ? +1 : -1) * 0.7]);
+        // 閉じないと、次の入力が来たときに間の流れがすべて引き直される（本編側は従来どおり）
+        if (inET) possessionKP.push([Math.min(t + 60, cap), 0]);
       }
       gi++;
     }
     events.push({ t: END, type: "fulltime", label: "試合終了" });
+    if (ET && !closed) possessionKP.push([FT, 0]);
     possessionKP.push([END, 0]);
+    if (ET) {
+      const lastReg = ballAnchors.filter((a) => a.t < FT).reduce((a, b) => (b.t >= a.t ? b : a));
+      for (const a of ballAnchors) if (a.t >= FT || a === lastReg) a.out = 12;
+    }
     events.sort((a, b) => a.t - b.t);
     ballAnchors.sort((a, b) => a.t - b.t);
     possessionKP.sort((a, b) => a[0] - b[0]);
@@ -8712,7 +8758,10 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
       if (score[ev.team] != null && (ev.type === "goal" || (ev.type === "penalty" && ev.scored))) score[ev.team]++;
 
     const subsActual = { [kA]: [], [kB]: [] };
-    for (const sb of s.subs) if (subsActual[sb.team]) subsActual[sb.team].push({ t: sb.t, min: minLabel(s, sb.t), out: sb.out, in: sb.in });
+    for (const sb of s.subs) if (subsActual[sb.team]) {
+      const t = ET ? settle(sb) : sb.t;
+      subsActual[sb.team].push({ t, min: minLabel(s, t, base.time), out: sb.out, in: sb.in });
+    }
 
     // 試合 ID は入力内容で変える。各層のキャッシュは meta.id で引くので、
     // 内容が変わったのに ID が同じだと**古い世界が返り続ける**（入力しても何も起きない）。
@@ -8818,7 +8867,14 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
 
   // 名簿（cfg）の差し替え。入力済みのイベント・交代・時計はそのまま持ち越す。
   // 世界は cfg から作り直されるので、チーム名や選手名を後から直しても記録は消えない。
-  L.withCfg = (s, cfg) => ({ ...s, cfg });
+  // #222: 延長を始める前に「本編の終わり」を過ぎて入れた出来事（設定より長いアディショナルタイム）には
+  // 印を付け、延長を足しても本編の出来事のままにする。印が無いと、同点の得点が延長へ移り、
+  // 延長に入った理由そのものが消える。入れた時刻は残すので、あとから時間を延ばせば元の時刻に戻る。
+  L.withCfg = (s, cfg) => {
+    if (!cfg.extra || s.cfg.extra || s.clock.some((c) => c.p === "h3" || c.p === "h4")) return { ...s, cfg };
+    const end = R.generic.createMatch(s.cfg).time.h2.end, mark = (e) => (e.t > end ? { ...e, late: true } : e);
+    return { ...s, cfg, events: s.events.map(mark), subs: s.subs.map(mark) };
+  };
 
   /* ---------------- 保存・復帰（#181）----------------
      保存の仕組みは作らない。既存のバンドル（scenlib.serializeBundle）へ載せるための
@@ -8854,7 +8910,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   // 壁時計の「いま」を 1 回で取る（UI から毎フレーム呼ぶ想定）
   L.stateAt = (s, wallMs) => {
     const match = L.matchOf(s);
-    const t = clamp(L.tAt(s, wallMs), 0, match.time.h2.end);
+    const t = clamp(L.tAt(s, wallMs), 0, R.engine.playedRange(match).t1);
     const E = R.engine;
     const scenario = E.actualScenario(match);
     return { t, match, scenario, state: E.stateAt(match, scenario, t), running: L.isRunning(s) };

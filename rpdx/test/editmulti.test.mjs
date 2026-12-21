@@ -104,14 +104,15 @@ test("#123 履歴削除: withoutEditGroup で該当時刻のみ取り消し・�
   let cur = r1.scenario;
   for (const t of [700, 1740]) cur = S.withoutEditGroup(MATCH, cur, t).scenario;
   assert.ok(!cur.editAnchors && cur.editFrom == null, "全削除でフィールドごと消える");
-  assert.equal(E.scenarioKey(cur).split("|")[3] || "", "", "キーの編集成分も消える");
+  assert.equal(E.scenarioKey(cur), E.scenarioKey(E.actualScenario(MATCH)), "全削除で実試合と同じキーへ戻る");
+  assert.notEqual(E.scenarioKey(sc), E.scenarioKey(cur), "編集があるあいだは別のキー");
 });
 
 test("#123 golden安全: 未編集世界は従来とビット一致（全パック）", () => {
   for (const m of Object.values(MATCHES)) {
     const act = E.actualScenario(m);
-    assert.equal(E.scenarioKey(act).split("|")[3] || "", "");
     const plain = SUB.createScenario(m, "p", act);
+    assert.equal(E.scenarioKey(plain), E.scenarioKey(act), "未編集は実試合と同じキー");
     const a = E.stateAt(m, plain, 2000).players.map(p => [p.team, p.no, +p.x.toFixed(6), +p.y.toFixed(6)]);
     const b = E.stateAt(m, act, 2000).players.map(p => [p.team, p.no, +p.x.toFixed(6), +p.y.toFixed(6)]);
     assert.deepEqual(a, b, m.meta.id);

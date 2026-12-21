@@ -53,8 +53,9 @@ test("#83 決定論・スクラブ一致・速度上限（サンプル）", () =
 test("#83 golden安全: editAnchors 機構は actual/未編集の世界に影響しない", () => {
   for (const m of Object.values(MATCHES)) {
     const sc = E.actualScenario(m);
-    // actual の scenarioKey に editAnchors 由来の成分が無い（末尾セグメントが空）
-    assert.equal(E.scenarioKey(sc).split("|")[3] || "", "", "actual に editAnchors 成分なし");
+    // 編集が無ければ actual と同じキー・編集すれば別のキー
+    assert.equal(E.scenarioKey({ ...sc, editAnchors: [] }), E.scenarioKey(sc), "編集なしは actual と同じキー");
+    assert.notEqual(E.scenarioKey({ ...sc, editAnchors: [{ t: 100, team: E.teamKeys(m)[0], no: 9, x: 1, y: 1 }] }), E.scenarioKey(sc), "編集すればキーが変わる");
     // 未編集フレームからの再合成は editAnchors 0 → 位置は actual と一致
     const f0 = E.editFrameAt(m, null, 1500);
     const { scenario, moved } = S.scenarioFromFrame(m, f0);

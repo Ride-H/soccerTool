@@ -32,7 +32,8 @@ test("#89 golden安全: 上書き無しは actual と完全一致・決定論", 
   for (const m of Object.values(MATCHES)) {
     const sc = E.actualScenario(m);
     const plain = S.createScenario(m, "plain", sc);   // overrides無し
-    assert.equal(E.scenarioKey(plain).split("|").slice(4).join("|"), "|", "overrides由来のキー成分なし");
+    assert.equal(E.scenarioKey(plain), E.scenarioKey(sc), "上書き無しは actual と同じキー");
+    assert.notEqual(E.scenarioKey({ ...plain, attrOverrides: { [E.teamKeys(m)[0]]: { 9: { pac: 41 } } } }), E.scenarioKey(sc), "上書きすればキーが変わる");
     const a = E.stateAt(m, plain, 1500).players.map(p => [p.team, p.no, +p.x.toFixed(3), +p.y.toFixed(3), p.attrs.pac]);
     const b = E.stateAt(m, sc, 1500).players.map(p => [p.team, p.no, +p.x.toFixed(3), +p.y.toFixed(3), p.attrs.pac]);
     assert.deepEqual(a, b, "上書き無し == actual");

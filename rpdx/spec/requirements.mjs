@@ -26,6 +26,7 @@ export const REQUIREMENTS = [
       { kind: "test", file: "engine.test.mjs", name: "決定論: 同一時刻の二重評価が完全一致" },
       { kind: "test", file: "property.test.mjs", name: "生成シナリオ空間で決定論" },
       { kind: "test", file: "property.test.mjs", name: "スクラブ順序非依存" },
+      { kind: "test", file: "cachekey.test.mjs", name: "#216 結果を付けた直後の位置が、作り直した世界と一致する" },
     ],
   },
   {
@@ -239,6 +240,8 @@ export const REQUIREMENTS = [
     checks: [
       { kind: "test", file: "editframe.test.mjs", name: "" },
       { kind: "test", file: "bundle.test.mjs", name: "" },
+      { kind: "test", file: "cachekey.test.mjs", name: "#216 キーは中身だけで決まる" },
+      { kind: "test", file: "cachekey.test.mjs", name: "#216 保存して読み戻しても同じキー" },
       { kind: "test", file: "subsedit.test.mjs", name: "ショック得点: 追加してから取り消すと元のシナリオへ戻る" },
     ],
   },
@@ -369,13 +372,19 @@ export const REQUIREMENTS = [
       { kind: "test", file: "live.test.mjs", name: "反映: 入力した得点はスコア・イベント・危険度に効く" },
       { kind: "test", file: "live.test.mjs", name: "交代: 入力した交代が名簿へ反映される" },
       { kind: "test", file: "live.test.mjs", name: "入力: イベントと交代は時刻順に保たれ" },
+      { kind: "test", file: "live.test.mjs", name: "#222 延長: 入力した出来事は、入力した時刻と攻める向きで記録される" },
+      { kind: "test", file: "live.test.mjs", name: "#222 本編の終わりを過ぎて入れた得点は、延長を足しても本編の得点のまま" },
     ],
   },
   {
     id: "LIVE-03", area: "engine", status: "held",
     text: "ライブでイベントを入力しても、既に見た過去（入力時刻 − PRE_ROLL より前）の軌道が 1mm も変わらない",
     source: "issue#177",
-    checks: [{ kind: "test", file: "live.test.mjs", name: "因果: 入力しても PRE_ROLL 秒より前の世界は 1mm も変わらない" }],
+    checks: [
+      { kind: "test", file: "live.test.mjs", name: "因果: 入力しても PRE_ROLL 秒より前の世界は 1mm も変わらない" },
+      { kind: "test", file: "live.test.mjs", name: "#222 因果: 延長で入力しても、あとから延長を足しても" },
+      { kind: "test", file: "live.test.mjs", name: "#222 因果: 延長を足しても、延長で何を入力しても、本編は変わらない" },
+    ],
     note: "チェーンの抽選シードを「その時刻までに起きたこと」だけから作る。収録パックは較正済みの成果物なので"
       + "従来のシナリオ全体ハッシュのまま（世界は bit 不変・golden 安全）",
   },
@@ -568,6 +577,7 @@ export const REQUIREMENTS = [
       { kind: "test", file: "live.test.mjs", name: "延長: 未指定なら従来どおり" },
       { kind: "test", file: "live.test.mjs", name: "延長: 後半終了で止まり、延長前半・延長後半へ順に進む" },
       { kind: "test", file: "live.test.mjs", name: "延長: 途中で延長を足しても記録が失われず" },
+      { kind: "test", file: "live.test.mjs", name: "#222 延長: 区切りの印と分の表示が、延長の時計に合う" },
       { kind: "test", file: "bundle.test.mjs", name: "バンドル: 延長の有無と延長の AT が往復する" },
     ],
     note: "エンジンは #141 で h3/h4 に一般対応済みだったので、生成経路とピリオド進行だけを足した。"

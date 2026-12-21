@@ -450,7 +450,9 @@
   };
   // 非同期チャンク版（UI用: フレームを塞がない）
   D.curveAsync = (match, scenario, opts, onProgress, onDone) => {
-    scenario = scenario || E.actualScenario(match);
+    // #216: 分割して計算するあいだに SIM.attach が同じ物体へ結果を書くと、前後の世界が混ざった曲線が
+    // 「結果なし」のキーで残る。始めた時点の写しで最後まで計算する。
+    scenario = { ...(scenario || E.actualScenario(match)) };
     const step = opts.step || 6;
     const key = curveKey(match, scenario, step, opts);
     if (curveCache.has(key)) { onDone(curveCache.get(key)); return; }
