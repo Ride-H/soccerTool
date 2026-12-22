@@ -42,6 +42,20 @@ const RESET = `(() => {
 //
 // 引き出し（dockL/dockR）に mustSee を置かないのは意図的。あれは縦スクロールする一覧で、
 // はみ出しが正常だから。**一覧はスクロールしてよい／操作盤はスクロールさせない**の区別。
+function holdScene(name, box, open, after = "") {
+  const B = JSON.stringify(box);
+  return { name, open, scope: box, mustSee: [`${box} .btn:not(.danger)`, `${box} .btn.danger`],
+    hold: `(() => { const b = document.querySelector(${B}); const bad = [];
+      if (!b || getComputedStyle(b).display === "none") return JSON.stringify(["選択の箱が出ていない: ${box}"]);
+      const a = document.activeElement;
+      if (!b.contains(a)) bad.push("フォーカスが箱の外: " + (a ? (a.id || a.className || a.tagName) : "なし"));
+      const m = b.querySelector("[role=alert]");
+      if (!m || !m.textContent.trim()) bad.push("箱の文が role=alert でない");
+      if (b.querySelectorAll("button").length !== 2) bad.push("箱のボタンが 2 つでない: " + b.querySelectorAll("button").length);
+      return JSON.stringify(bad); })()`,
+    close: `(() => { const d = document.querySelector(${B} + " .btn.danger"); if (d) d.click(); ${after}; return "ok"; })()` };
+}
+
 const SCENES = [
   { name: "分析画面（初期表示）", open: `"ok"` },
   { name: "左の引き出し（設定・危険度）", open: `document.querySelector("#toggleL").click(), "ok"` },
@@ -52,10 +66,29 @@ const SCENES = [
   { name: "ライブ実況バー", open: `document.querySelector("#btnLive").click(), "ok"`, mustSee: ["#liveStart", "#liveUndo"] },
   { name: "PK コース記録", open: `(document.querySelector("#btnLive").click(), document.querySelector("#livePk").click(), "ok")`,
     mustSee: ["#pkGrid", "#pkOk", "#pkNg"] },
+  // 端末の保存を読み込めなかったときの選択の箱（SEC-01）。通常の起動では出ないので、読めない保存を入れてから出す。
+  // 測るのは箱の中だけ（scope）。箱のまわりの画面は上の画面で測っている。覆われているかは画面全体で判定する。
+  // hold: 出した直後にフォーカスが箱の中にあり、文が role="alert" であることも確かめる。
+  // close: 「破棄して続ける」で箱を閉じ、入れた保存を消す（次の画面へ持ち越さない）。
+  holdScene("保存を断った選択（シナリオの保存枠）", "#bundleHold",
+    `(localStorage.setItem("rpdx.scenario.v1", "{"), document.querySelector("#btnCustom").click(),
+      document.querySelector("#bundleRestore").click(), "ok")`,
+    `document.querySelector("#modalCustom").classList.remove("open")`),
+  holdScene("保存を断った選択（ライブの帯）", "#liveHold",
+    `(localStorage.setItem("rpdx.live.autosave.v1", "{"), document.querySelector("#btnLive").click(), "ok")`),
+  holdScene("保存を断った選択（PK の記録）", "#pkHold",
+    // PK の画面は、ライブを出入りしても開いたままのことがある。開き直して、開くときの確認を通す
+    `(() => { localStorage.setItem("rpdx.shootouts.v1", "{}"); document.querySelector("#btnLive").click();
+      const pk = document.querySelector("#livePk");
+      if (getComputedStyle(document.querySelector("#pkPanel")).display !== "none") pk.click();
+      pk.click(); return "ok"; })()`),
 ];
 
-const probeFor = (mustSee) => `(() => {
+const probeFor = (mustSee, scope) => `(() => {
   const MUST = ${JSON.stringify(mustSee || [])};
+  const ROOT = ${JSON.stringify(scope || "")} ? document.querySelector(${JSON.stringify(scope || "")}) : document;
+  if (!ROOT) return JSON.stringify({ targets: [], texts: [], hidden: 0, unseen: [], scrollX: false, missing: true,
+    scrollW: 0, winW: window.innerWidth, winH: window.innerHeight });
   const lum = (c) => { const m = c.match(/[\\d.]+/g).map(Number);
     const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
     return 0.2126 * f(m[0]) + 0.7152 * f(m[1]) + 0.0722 * f(m[2]); };
@@ -100,7 +133,7 @@ const probeFor = (mustSee) => `(() => {
     scrollX: document.documentElement.scrollWidth > window.innerWidth + 1,
     scrollW: document.documentElement.scrollWidth, winW: window.innerWidth, winH: window.innerHeight };
   // 入力欄も「押す/触る」標的。ボタンだけ見ていると、小さすぎる入力欄を見逃す。
-  for (const b of document.querySelectorAll("button, input:not([type=hidden]), select, textarea")) {
+  for (const b of ROOT.querySelectorAll("button, input:not([type=hidden]), select, textarea")) {
     const r = b.getBoundingClientRect();
     if (r.width < 1 || !shown(b)) continue;
     const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
@@ -135,7 +168,7 @@ const probeFor = (mustSee) => `(() => {
       font: parseFloat(st.fontSize), fg: st.color, bg: bgOf(b), covered, clipped,
       by: covered && hit ? (hit.id || hit.className || hit.tagName).toString().slice(0, 24) : "" });
   }
-  for (const el of document.querySelectorAll("button, .hint, .eyebrow, b, span, td, label, div")) {
+  for (const el of ROOT.querySelectorAll("button, .hint, .eyebrow, b, span, td, label, div")) {
     const txt = (el.textContent || "").trim();
     if (!txt || el.children.length) continue;
     const r = el.getBoundingClientRect();
@@ -177,10 +210,12 @@ export const MIN_TARGET = 44, MIN_FONT = 11, MIN_CONTRAST = 4.5, MIN_CONTRAST_LG
 export const KNOWN_UNSEEN = {};
 
 // 1 画面ぶんの判定。返値 { name, targets, texts, findings[] }
-const judge = (name, data) => {
+const judge = (name, data, extra = []) => {
   const findings = [], known = [];
   const seen = new Set();
   const add = (msg) => { if (!seen.has(msg)) { seen.add(msg); findings.push(msg); } };
+  if (data.missing) add("測る範囲が無い: 画面に出ていない");
+  for (const m of extra) add(`選択の箱: ${m}`);
   for (const t of data.targets) {
     const cr = ratio(t.fg, t.bg);
     if (Math.min(t.w, t.h) < MIN_TARGET) add(`標的が小さい: 「${t.label}」 ${t.w}×${t.h}px（基準 ${MIN_TARGET}）`);
@@ -218,8 +253,12 @@ export const uiProbe = async ({ url = URL_, width = W, height = H, scene = "", t
     await sleep(250);
     const okOpen = await p.evaluate(`(() => { try { return ${sc.open}; } catch (e) { return "skip:" + e.message; } })()`);
     if ((okOpen + "").startsWith("skip:")) { results.push({ name: sc.name, skipped: (okOpen + "").slice(5) }); continue; }
+    // 出した直後の確かめ（フォーカス・読み上げ）。落ち着いたあとにもう一度見て、どちらかで外れたら数える
+    const extra = sc.hold ? JSON.parse(await p.evaluate(sc.hold)) : [];
     await sleep(450);
-    results.push(judge(sc.name, JSON.parse(await p.evaluate(probeFor(sc.mustSee)))));
+    if (sc.hold) for (const m of JSON.parse(await p.evaluate(sc.hold))) if (!extra.includes(m)) extra.push(m);
+    results.push(judge(sc.name, JSON.parse(await p.evaluate(probeFor(sc.mustSee, sc.scope))), extra));
+    if (sc.close) { await p.evaluate(sc.close); await sleep(200); }
   }
   await p.dispose(); await b.close();
   return results;

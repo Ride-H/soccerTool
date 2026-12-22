@@ -389,7 +389,18 @@ textarea.jsonbox {
   background: rgba(7, 11, 20, 0.93); border: 1px solid var(--line-strong);
   animation: toastIn .3s ease-out; box-shadow: 0 10px 32px rgba(0,0,0,.55);
 }
-.toast .tdot { width: 7px; height: 7px; border-radius: 99px; flex-shrink: 0; }
+.toast .tdot { width: 7px; height: 7px; border-radius: 99px; flex-shrink: 0; background: var(--muted); }
+/* 知らせの色は種類で決める（値を style に入れない・SEC-01）。amber/blue は系列の明るい色と同じ */
+.toast .tdot.k-info { background: var(--muted); }
+.toast .tdot.k-error { background: var(--crit-t); }
+.toast .tdot.k-gold { background: var(--gold-bright); }
+.toast .tdot.k-amber { background: #FFC61A; }
+.toast .tdot.k-blue { background: #7FA6FF; }
+.toast .tdot.k-red { background: #E5484D; }
+/* 同じ文のエラーの回数（「（2 回目）」）。本文より控えめに。
+   文と同じ流れに置くので、文の幅を押しつぶさない（狭い幅では印だけが次の行へ回る。増えるのは 1 行まで） */
+.toast .tbody { min-width: 0; }
+.toast .tcount { font-weight: 400; color: var(--muted); white-space: nowrap; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 
 #loading {
@@ -449,6 +460,9 @@ body.showkeys #keyhelp { display: block; }
   #viewbar .btn { padding: 4px 10px; }
   /* インスペクタ=下部シート（重ならない） */
   #inspector { left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 52vh; overflow-y: auto; z-index: 32; }
+  /* 知らせはインスペクタ（32）の上に出す。インスペクタの編集で断られた知らせが下に隠れないように。
+     ライブの帯（60・PK 戦の画面は 34）と確認の画面（60）よりは下のまま */
+  #toasts { z-index: 33; }
 }
 /* 横向き・低い画面高: 上部を間引き、帯をさらに圧縮して重なりを解消 */
 @media (max-width: 900px) and (max-height: 460px) {
@@ -552,7 +566,20 @@ input[type="text"]:focus, input[type="search"]:focus, textarea:focus { border-co
   background: rgba(255,255,255,.04); border: 1px solid var(--line); border-radius: 10px; color: var(--ink);
 }
 .live-in::placeholder { color: var(--muted); }
+/* 止めている間は、ボタン（.btn:disabled）と同じく押せないことが見て分かるようにする */
+.live-in:disabled { opacity: .4; cursor: not-allowed; }
 @media (max-width: 560px) { #liveEvents .btn { flex: 1 1 44%; } }
+
+/* ---------- 読み込めなかった保存データの選択（SEC-01） ----------
+   常に見える場所に出し、選ぶまでその保存枠へ書く操作を止める。ボタンは 44px（ui-probe の対象）。 */
+#bundleMsg { color: var(--muted); }
+#bundleMsg.err { color: var(--crit-t); }
+.hold-box {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 10px;
+  border: 1px solid rgba(232,71,59,.46); border-radius: 8px; background: rgba(232,71,59,.08);
+}
+.hold-box .hold-msg { flex: 1 1 100%; font-size: 12px; line-height: 1.5; color: var(--crit-t); }
+.hold-box .btn { min-height: 44px; min-width: 44px; padding: 8px 12px; font-size: 13px; justify-content: center; }
 
 /* ---------- PK コース記録（#189） ---------- */
 #pkPanel { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; }

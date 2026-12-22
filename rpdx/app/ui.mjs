@@ -5,9 +5,28 @@
 (() => {
   const R = globalThis.RPDX;
   const E = R.engine, D = R.danger, S = R.subs, G = R.generic, F = R.formations, SIM = R.sim, PSY = R.psy;
-  const DUEL = R.duel, PHYS = R.physio, UQ = R.uq;
+  const DUEL = R.duel, PHYS = R.physio, UQ = R.uq, SCN = R.scenlib;
+  // 画面へ書く口は RPDX.markup だけ（SEC-01）。外から来た文字は markup が文字として変換する。
+  const { markup, EMPTY, putMarkup, putText, putStyle, cssColor, cssNum } = R.markup;
   const $ = (s) => document.querySelector(s);
+  // チームの記号を含む id で引くとき（記号は外から来るので、選択子では必ず CSS.escape を通す）
+  const $id = (id) => document.querySelector("#" + CSS.escape(id));
   const clamp = R.noise.clamp;
+  // 収録試合の一覧は名前で引く。一覧そのものが持つ名前だけを通す（Object.hasOwn・SEC-01）
+  const hasMatch = (id) => !!R.data.MATCHES && typeof id === "string" && Object.hasOwn(R.data.MATCHES, id);
+  // 画面にあるカメラのプリセット名（URL の ?cam= の許可リスト）
+  const CAM_NAMES = () => [...document.querySelectorAll("#viewbar .cam")].map(b => b.dataset.cam);
+  // エンジンの控えを消す（SEC-01）。控えは試合 ID で引くので、テンプレート由来の試合（同じ ID）を候補で解析する前と、
+  // 断ったあとに必ず呼ぶ。clearCaches を持つ部品はすべて回す（部品が増えても漏れない）。試合を差し替えるとき（setMatch）も同じ範囲。
+  const dropEngineCaches = () => {
+    for (const k of Object.keys(R)) { const m = R[k]; if (m && m !== R.app && typeof m.clearCaches === "function") m.clearCaches(); }
+  };
+  // 断った理由（入口の部品が返す日本語の短い文）を 1 行にする
+  const errText = (list) => {
+    const a = Array.isArray(list) ? list.map(String) : [];
+    if (!a.length) return "形が合いません";
+    return a.slice(0, 5).join(" / ") + (a.length > 5 ? ` ほか ${a.length - 5} 件` : "");
+  };
   const hex2rgb = (h) => {
     const v = parseInt(h.slice(1), 16);
     return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
@@ -46,6 +65,14 @@
     const plus = App.match.possessionPlus || teamOrder()[0];
     return k === plus ? (bright ? SERIES.plusBright : SERIES.plus) : (bright ? SERIES.minusBright : SERIES.minus);
   };
+  // style 属性・CSSOM へ入れる色は cssColor だけ（内部の定数も通す・SEC-01）
+  const seriesCss = (k, bright) => cssColor(seriesColor(k, bright), bright ? "#7FA6FF" : "#4A7DFF");
+  const goldCss = cssColor(GOLD, "#E7CD96");
+  // キットの色は欄ごとに既定色を持つ（地と背番号が同じ色にならないように）
+  const KIT_DEF = { shirt: "#5C6C8C", number: "#F4F6FA", gk: "#7E57C2", gkNumber: "#EDE7F6" };
+  const kitCss = (kit, part) => cssColor(kit && kit[part], KIT_DEF[part]);
+  // 知らせの種類（色は app.css の class が付ける）。チームの色は系列の明るい色と同じ並び
+  const teamKind = (k) => (k === (App.match.possessionPlus || teamOrder()[0]) ? "amber" : "blue");
   const fmtDist = (m) => (m >= 1000 ? (m / 1000).toFixed(2) + "km" : Math.round(m) + "m");
 
   /* ------------------------------ 旗 ------------------------------ */
@@ -113,7 +140,7 @@
       if (oc && !sc.__notified && (oc.removed.length + oc.added.length > 0)) {
         sc.__notified = true;
         const [a, b] = teamOrder();
-        toast(`結果が変化 — ${App.match.teams[a].name} ${oc.score[a]}–${oc.score[b]} ${App.match.teams[b].name}（実試合 ${oc.actualScore[a]}–${oc.actualScore[b]}）`, GOLD);
+        toast(`結果が変化 — ${App.match.teams[a].name} ${oc.score[a]}–${oc.score[b]} ${App.match.teams[b].name}（実試合 ${oc.actualScore[a]}–${oc.actualScore[b]}）`, "gold");
       }
       // outcome付与後の世界の正準曲線（PSYレイヤーが参照）+ 表示曲線
       ensureCurveFor(sc, { includeGK: false }, () => {});
@@ -152,8 +179,9 @@ self.onmessage = (e) => {
     postMessage({ id, pts });
   } catch (err) { postMessage({ id, error: String(err && err.message || err) }); }
 };`;
-        dWorker = new Worker(URL.createObjectURL(
-          new Blob([core.textContent + glue], { type: "text/javascript" })));
+        // 計算役は blob: からだけ作る（Trusted Types が使えるときは方針 rpdx を通す・SEC-02）
+        dWorker = new Worker(R.markup.workerURL(URL.createObjectURL(
+          new Blob([core.textContent + glue], { type: "text/javascript" }))));
         dWorker.onmessage = (e) => {
           const cb = dwCbs.get(e.data.id);
           dwCbs.delete(e.data.id);
@@ -251,16 +279,32 @@ self.onmessage = (e) => {
     App.options.figCapsule = urlq.get("fig") === "capsule";
     // 試合レジストリ切替（?match=<id>）— レンダラ生成前に確定させる。
     // #92b: 既定起動は「未較正テンプレ（自チーム起点）」。収録実試合は ?match=<id>／スイッチャで選択。
+    // URL の引数は許可リストと Object.hasOwn で確かめる（一覧そのものが持つ名前だけを通す・SEC-01）
     const mq = urlq.get("match");
-    if (mq && mq !== "template" && mq !== "__tpl__" && R.data.MATCHES && R.data.MATCHES[mq]) App.match = R.data.MATCHES[mq];
+    if (mq && mq !== "template" && mq !== TPL_ID && hasMatch(mq)) App.match = R.data.MATCHES[mq];
     else App.match = getTemplateMatch();
-    // #91残: ?data= バンドルに customMatch があれば起動試合をそれで確定（レンダラ生成前）
+    // #91残: ?data= バンドルに customMatch があれば起動試合をそれで確定（レンダラ生成前）。
+    // 反映の順番（SEC-01）: 形を確かめる → 控えを消す → 候補の試合で解析 → 合格のときだけ差し替える。
+    let bootScenario = null, bootFrame = null;
+    const bootNotes = [];
     if (urlq.has("data")) {
+      const reject = (why) => { console.warn("data param invalid:", why); bootNotes.push("共有リンクのデータを読み込めませんでした: " + why); };
       try {
         const ob = JSON.parse(decodeURIComponent(urlq.get("data")));
-        if (ob && ob.customMatch) App.match = G.createMatch(ob.customMatch);
-        else if (ob && ob.match && R.data.MATCHES[ob.match]) App.match = R.data.MATCHES[ob.match];
-      } catch { /* 後段の適用処理が拒否する */ }
+        const shape = R.inputs.bundle(ob);
+        if (!shape.ok) reject(errText(shape.errors));
+        else {
+          dropEngineCaches();
+          let cand = App.match;
+          if (ob.customMatch) cand = G.createMatch(ob.customMatch);
+          else if (typeof ob.match === "string" && hasMatch(ob.match)) cand = R.data.MATCHES[ob.match];
+          const r = SCN.parseBundle(cand, ob);
+          if (r.error) reject(r.error);
+          else if (!r.validation || !r.validation.ok) reject(errText(r.validation && r.validation.errors));
+          else { App.match = cand; bootScenario = r.scenario; bootFrame = r.frame || null; }
+        }
+      } catch (e) { reject(String(e && e.message || e)); }
+      if (!bootScenario) dropEngineCaches();   // 断ったら控えを消し直す（候補の値を残さない）
     }
     try {
       renderer = R.render3d.create($("#gl"), App.match);
@@ -270,13 +314,9 @@ self.onmessage = (e) => {
       const l = $("#loading");
       if (l) {
         l.style.display = "flex";
-        l.innerHTML =
-          '<div style="max-width:330px;text-align:center;padding:22px;color:#e6ecf8;font:14px/1.75 system-ui,-apple-system,sans-serif">' +
-          '<div style="font-size:30px;font-weight:200;letter-spacing:.22em;margin-bottom:14px">RPD<span style="color:#E7CD96">–X</span></div>' +
-          '<b>3D表示（WebGL2）を初期化できませんでした。</b><br>' +
-          'この開き方（iOS の「ファイル」プレビュー等）は 3D に対応していません。<br><br>' +
-          '<b>Safari で URL から</b>開いてください。オフライン常用は「ホーム画面に追加」を推奨。' +
-          '<div style="color:#7f8ea6;margin-top:12px;font-size:11px;font-family:monospace">' + String(err && err.message || err) + '</div></div>';
+        // 飾りは固定の markup、例外の文だけ文字として入れる（SEC-01）
+        putMarkup(l, markup`<div style="max-width:330px;text-align:center;padding:22px;color:#e6ecf8;font:14px/1.75 system-ui,-apple-system,sans-serif"><div style="font-size:30px;font-weight:200;letter-spacing:.22em;margin-bottom:14px">RPD<span style="color:#E7CD96">–X</span></div><b>3D表示（WebGL2）を初期化できませんでした。</b><br>この開き方（iOS の「ファイル」プレビュー等）は 3D に対応していません。<br><br><b>Safari で URL から</b>開いてください。オフライン常用は「ホーム画面に追加」を推奨。<div class="load-err" style="color:#7f8ea6;margin-top:12px;font-size:11px;font-family:monospace"></div></div>`, "loadfail");
+        putText(l.querySelector(".load-err"), String(err && err.message || err), "loaderr");
       }
       return;
     }
@@ -288,31 +328,36 @@ self.onmessage = (e) => {
     applyI18n();
     if (urlq.has("t")) App.t = clamp(+urlq.get("t") || 0, 0, E.playedRange(App.match).t1);
     if (urlq.has("speed")) App.speed = +urlq.get("speed") || 12;
-    if (urlq.has("cam")) {
-      App.camPreset = urlq.get("cam");
-      renderer.setPreset(urlq.get("cam"), true);
-      document.querySelectorAll("#viewbar .cam").forEach(x => x.classList.toggle("on", x.dataset.cam === urlq.get("cam")));
+    // カメラは画面にあるプリセットの名前だけ
+    const camQ = urlq.get("cam");
+    if (camQ && CAM_NAMES().includes(camQ)) {
+      App.camPreset = camQ;
+      renderer.setPreset(camQ, true);
+      document.querySelectorAll("#viewbar .cam").forEach(x => x.classList.toggle("on", x.dataset.cam === camQ));
     }
     if (urlq.has("sel")) {
+      // チームは試合にある記号だけ・背番号は名簿にいる整数だけ
       const [tm, no] = urlq.get("sel").split(":");
-      if (App.match.teams[tm]) selectPlayer(tm, +no);
+      const n = Number(no);
+      if (Object.hasOwn(App.match.teams, tm) && Number.isInteger(n) && App.match.teams[tm].squad.some(p => p.no === n)) selectPlayer(tm, n);
     }
     if (urlq.has("scenario")) {
-      // #34: 直列化シナリオの深いリンク（scenlib 形式 JSON）— 検証NG時は無視
+      // #34: 直列化シナリオの深いリンク（scenlib 形式 JSON）— 検証NG時は適用せず理由を知らせる
       try {
-        const { scenario, validation } = globalThis.RPDX.scenlib.parse(App.match, decodeURIComponent(urlq.get("scenario")));
+        const { scenario, validation } = SCN.parse(App.match, decodeURIComponent(urlq.get("scenario")));
         if (validation.ok) refreshScenario(scenario);
-        else console.warn("scenario param invalid:", validation.errors);
-      } catch (e) { console.warn("scenario param parse error", e); }
+        else { console.warn("scenario param invalid:", validation.errors); bootNotes.push("共有リンクのシナリオを読み込めませんでした: " + errText(validation.errors)); }
+      } catch (e) { console.warn("scenario param parse error", e); bootNotes.push("共有リンクのシナリオを読み込めませんでした: " + String(e && e.message || e)); }
     }
-    if (urlq.has("data")) {
-      // #91: 統合バンドル JSON の深いリンク（端末内のみ・検証NG時は無視）
-      try {
-        const r = globalThis.RPDX.scenlib.parseBundle(App.match, decodeURIComponent(urlq.get("data")));
-        if (!r.error && r.validation && r.validation.ok) { refreshScenario(r.scenario); if (r.frame) App.editFrame = r.frame; }
-        else console.warn("data param invalid:", r.error || (r.validation && r.validation.errors));
-      } catch (e) { console.warn("data param parse error", e); }
-    }
+    // #91: 統合バンドル JSON の深いリンク（端末内のみ）。上で全体を確かめて合格したものだけ
+    if (bootScenario) { refreshScenario(bootScenario); if (bootFrame) App.editFrame = bootFrame; }
+    // 起動時に断った知らせは、読み込み画面を消したときに出す（読み込み画面の下に隠さない）。出すのは 1 回だけ。
+    // 知らせは時間で消えるので、カスタム試合の画面の保存の欄（#bundleMsg）にも 1 行残す。
+    const flushBootNotes = () => {
+      const list = bootNotes.splice(0);
+      for (const msg of list) toast(msg, "error");
+      if (list.length) bMsg("⚠ " + list.join(" / "), true);
+    };
     if (urlq.get("demo") === "sim") {
       // 検証/デモ用: 66' 鎌田→久保 のwhat-ifシナリオを自動生成
       let sc = S.fromActual(App.match, "久保投入 66'");
@@ -325,13 +370,18 @@ self.onmessage = (e) => {
       const r = S.withFormation(App.match, sc, "JPN", 0, "442");
       if (r.validation.ok) refreshScenario(r.scenario);
     }
-    if (urlq.has("zone")) { App.zoneView = urlq.get("zone"); buildZoneViewBtns(); }
-    if (urlq.get("field")) { App.options.fieldMode = urlq.get("field"); $("#fieldModeLbl").textContent = FIELD_MODES.find(m => m[0] === App.options.fieldMode)?.[1] || "粒子"; }
+    // 視点は「中立」か試合にあるチームの記号だけ・場の表示は決まった 3 種だけ
+    const zq = urlq.get("zone");
+    if (zq && (zq === "BOTH" || Object.hasOwn(App.match.teams, zq))) { App.zoneView = zq; buildZoneViewBtns(); }
+    const fq = urlq.get("field");
+    const fm = fq && FIELD_MODES.find(m => m[0] === fq);
+    if (fm) { App.options.fieldMode = fm[0]; $("#fieldModeLbl").textContent = fm[1]; }
     if (urlq.get("zones") === "0") { App.options.zones = false; $("#togZones").classList.remove("on"); }
     ensureCurveFor(E.actualScenario(App.match), { includeGK: false }, () => {
       $("#loadFill").style.width = "100%";
       setTimeout(() => {
         $("#loading").style.display = "none";
+        flushBootNotes();
         App.playing = urlq.get("play") !== "0";
         $("#btnPlay").textContent = App.playing ? "❚❚ " + t("停止") : "▶ " + t("再生");
       }, 250);
@@ -340,12 +390,13 @@ self.onmessage = (e) => {
     setTimeout(() => {
       const l = $("#loading");
       if (l && l.style.display !== "none") { l.style.display = "none"; App.playing = urlq.get("play") !== "0"; }
+      flushBootNotes();
     }, 4500);
     // 事前計算の進捗をローディングにも反映
     const origStatus = $("#curveStatus");
     const obs = new MutationObserver(() => {
       const m = origStatus.textContent.match(/(\d+)%/);
-      if (m) { $("#loadFill").style.width = m[1] + "%"; $("#loadMsg").textContent = `D²-Field v2 曲線を事前計算中… ${m[1]}%`; }
+      if (m) { putStyle($("#loadFill"), "width", cssNum(+m[1], "%"), "loadfill"); $("#loadMsg").textContent = `D²-Field v2 曲線を事前計算中… ${m[1]}%`; }
     });
     obs.observe(origStatus, { childList: true });
     startWhenReady();
@@ -374,19 +425,16 @@ self.onmessage = (e) => {
     buildInfoModal();
     buildModelModal();
     renderOutcome();
-    $("#tlLegend").innerHTML = teamOrder().map(k =>
-      `<span><i class="sw" style="background:${seriesColor(k)}"></i>${App.match.teams[k].name} 危険度</span>`
-    ).join("") + `<span><i class="sw" style="background:transparent;border-top:2px dashed ${GOLD}"></i>シナリオ</span>` +
-      `<span title="ピンの来歴: ○=公式記録のイベント / ◆=SIMが生成したイベント（モデル）">○記録 ◆SIM生成</span>`;
-    $("#fieldLegend").innerHTML =
-      `<span><i class="sw" style="background:linear-gradient(90deg,#FF9D2E,#FF3B2E)"></i>${App.match.teams[teamOrder()[0]].name}の脅威</span>` +
-      `<span><i class="sw" style="background:linear-gradient(90deg,#3F8CFF,#7FE7FF)"></i>${App.match.teams[teamOrder()[1]].name}の脅威</span>`;
+    putMarkup($("#tlLegend"), markup`${teamOrder().map(k =>
+      markup`<span><i class="sw" style="background:${seriesCss(k)}"></i>${App.match.teams[k].name} 危険度</span>`
+    )}<span><i class="sw" style="background:transparent;border-top:2px dashed ${goldCss}"></i>シナリオ</span><span title="ピンの来歴: ○=公式記録のイベント / ◆=SIMが生成したイベント（モデル）">○記録 ◆SIM生成</span>`, "tllegend");
+    putMarkup($("#fieldLegend"), markup`<span><i class="sw" style="background:linear-gradient(90deg,#FF9D2E,#FF3B2E)"></i>${App.match.teams[teamOrder()[0]].name}の脅威</span><span><i class="sw" style="background:linear-gradient(90deg,#3F8CFF,#7FE7FF)"></i>${App.match.teams[teamOrder()[1]].name}の脅威</span>`, "fieldlegend");
   };
 
   /* --------------------------- ロスター UI --------------------------- */
   const buildRosterTabs = () => {
     const wrap = $("#rosterTabs");
-    wrap.innerHTML = "";
+    wrap.replaceChildren();
     for (const k of teamOrder()) {
       const b = document.createElement("button");
       b.className = "btn" + (App.rosterTab === k ? " on" : "");
@@ -420,7 +468,7 @@ self.onmessage = (e) => {
       name: nameEl.value,
       pos: posEl ? posEl.value : undefined,
     });
-    if (!r.ok) { toast(r.error, "var(--crit-t)"); return; }
+    if (!r.ok) { toast(r.error, "error"); return; }
     const newNo = r.newNo;
     if (newNo !== oldNo) {
       // scenario 級上書き・交代の参照も再マップ（golden安全: 未較正試合のみ）
@@ -437,7 +485,7 @@ self.onmessage = (e) => {
       if (App.pickIn && App.pickIn.team === team && App.pickIn.no === oldNo) App.pickIn.no = newNo;
     }
     // 背番号・ポジション（GKスワップ含む）・名前はXI/識別/属性に影響 → 全キャッシュを更新
-    E.clearCaches(); D.clearCaches(); PSY.clearCaches(); PHYS.clearCaches(); curveStore.clear();
+    dropEngineCaches(); curveStore.clear();
     rosterEdit = null;
     buildStatic();
     drawEditor();
@@ -447,13 +495,13 @@ self.onmessage = (e) => {
       ensureCurveFor(E.actualScenario(App.match), { includeGK: App.options.includeGK }, () => {});
       if (isSim()) computeOutcome(App.scenario); else renderOutcome();
     });
-    toast("ロスターを更新（未較正・端末内のみ）", GOLD);
+    toast("ロスターを更新（未較正・端末内のみ）", "gold");
   };
 
   const buildRoster = () => {
     const team = App.rosterTab, T = App.match.teams[team];
     const list = $("#plist");
-    list.innerHTML = "";
+    list.replaceChildren();
     const kit = T.kit;
     const editable = rosterEditable();
     const sorted = [...T.squad].sort((x, y) => {
@@ -470,12 +518,8 @@ self.onmessage = (e) => {
       // 編集中の行: 背番号・名前の入力欄（未較正のみ）
       if (rosterEdit && rosterEdit.team === team && rosterEdit.no === p.no) {
         row.classList.add("editing");
-        row.innerHTML =
-          `<input id="redNum" class="numin" type="number" min="1" max="99" value="${p.no}" style="width:44px" aria-label="背番号">` +
-          `<select id="redPos" class="sel" style="width:50px" aria-label="ポジション">${["GK", "DF", "MF", "FW"].map(o => `<option value="${o}"${p.pos === o ? " selected" : ""}>${o}</option>`).join("")}</select>` +
-          `<input id="redName" type="text" value="${(p.ja || "").replace(/"/g, "&quot;")}" style="flex:1;min-width:0" aria-label="選手名">` +
-          `<button class="btn" id="redSave" aria-label="保存">✓</button>` +
-          `<button class="btn" id="redCancel" aria-label="取消">✕</button>`;
+        // 名前は属性の中でも markup が変換する（手作りの変換はしない＝二重にしない・SEC-01）
+        putMarkup(row, markup`<input id="redNum" class="numin" type="number" min="1" max="99" value="${p.no}" style="width:44px" aria-label="背番号"><select id="redPos" class="sel" style="width:50px" aria-label="ポジション">${["GK", "DF", "MF", "FW"].map(o => p.pos === o ? markup`<option value="${o}" selected>${o}</option>` : markup`<option value="${o}">${o}</option>`)}</select><input id="redName" type="text" value="${p.ja || ""}" style="flex:1;min-width:0" aria-label="選手名"><button class="btn" id="redSave" aria-label="保存">✓</button><button class="btn" id="redCancel" aria-label="取消">✕</button>`, "redit");
         list.appendChild(row);
         $("#redSave").onclick = (e) => { e.stopPropagation(); commitRosterEdit(team, p.no); };
         $("#redCancel").onclick = (e) => { e.stopPropagation(); rosterEdit = null; buildRoster(); };
@@ -483,12 +527,7 @@ self.onmessage = (e) => {
         continue;
       }
       const yellow = App.match.events.some(e => e.type === "yellow" && e.team === team && e.no === p.no && e.t <= App.t);
-      row.innerHTML =
-        `<span class="dot ${st.s === "on" ? "on" : st.s === "used" ? "used" : "off"}"></span>` +
-        `<span class="pnum" style="background:${isGK ? kit.gk : kit.shirt};color:${isGK ? kit.gkNumber : kit.number}">${p.no}</span>` +
-        `<span class="pname">${p.ja}${p.captain ? " ©" : ""}${yellow ? '<span class="ycard" title="警告"></span>' : ""}</span>` +
-        `<span class="ppos">${p.pos}</span><span class="pstat">${st.label}</span>` +
-        (editable ? `<button class="redit" title="背番号・名前を編集" aria-label="背番号・名前を編集（未較正）">✎</button>` : "");
+      putMarkup(row, markup`<span class="dot ${st.s === "on" ? "on" : st.s === "used" ? "used" : "off"}"></span><span class="pnum" style="background:${kitCss(kit, isGK ? "gk" : "shirt")};color:${kitCss(kit, isGK ? "gkNumber" : "number")}">${p.no}</span><span class="pname">${p.ja}${p.captain ? " ©" : ""}${yellow ? markup`<span class="ycard" title="警告"></span>` : EMPTY}</span><span class="ppos">${p.pos}</span><span class="pstat">${st.label}</span>${editable ? markup`<button class="redit" title="背番号・名前を編集" aria-label="背番号・名前を編集（未較正）">✎</button>` : EMPTY}`, "prow");
       row.onclick = () => onRosterClick(team, p, st);
       if (editable) {
         const eb = row.querySelector(".redit");
@@ -506,10 +545,10 @@ self.onmessage = (e) => {
     if (App.editorSel && st.s === "bench" && team === App.rosterTab && p.pos !== "GK") {
       const sc = forkIfActual();
       const r = S.withStarter(App.match, sc, team, App.editorSel, p.no);
-      if (!r.validation.ok) { toast(r.validation.errors[0], "var(--crit-t)"); return; }
+      if (!r.validation.ok) { toast(r.validation.errors[0], "error"); return; }
       App.editorSel = null;
       refreshScenario(r.scenario);
-      toast(`先発差替 — ${p.ja}`, GOLD);
+      toast(`先発差替 — ${p.ja}`, "gold");
       return;
     }
     selectPlayer(team, p.no);
@@ -531,8 +570,8 @@ self.onmessage = (e) => {
   const buildEditorStatic = () => {
     const sel = $("#fmShape");
     // #81: 10人シェイプ（10_*）は退場リシェイプ専用 — 手動の陣形変更（11人前提）からは除外
-    sel.innerHTML = Object.keys(F.SHAPES).filter(k => !k.startsWith("10_")).map(k =>
-      `<option value="${k}">${F.SHAPE_LABELS?.[k] || k}</option>`).join("");
+    putMarkup(sel, markup`${Object.keys(F.SHAPES).filter(k => !k.startsWith("10_")).map(k =>
+      markup`<option value="${k}">${F.SHAPE_LABELS?.[k] || k}</option>`)}`, "fmshape");
   };
   const fitEditor = () => {
     const cv = $("#fmPitch");
@@ -619,18 +658,18 @@ self.onmessage = (e) => {
     // フェーズリスト
     const phases = E.phasesOf(App.match, sc, team);
     const overridden = !!(sc.lineup && sc.lineup[team]);
-    $("#fmPhases").innerHTML = phases.map(ph => `
+    putMarkup($("#fmPhases"), markup`${phases.map(ph => markup`
       <div class="phrow">
         <span class="min">${ph.from <= 0 ? "開始" : S.tToLabel(App.match, ph.from)}</span>
         <span>${F.SHAPE_LABELS?.[ph.shape] || ph.shape}</span>
         <span style="color:var(--faint)">${overridden ? "編集済" : "実試合"}</span>
-        ${overridden && ph.from > 0 ? `<button class="x" data-phdel="${ph.from}" title="このフェーズを削除">✕</button>` : ""}
-      </div>`).join("");
+        ${overridden && ph.from > 0 ? markup`<button class="x" data-phdel="${ph.from}" title="このフェーズを削除">✕</button>` : EMPTY}
+      </div>`)}`, "fmphases");
     $("#fmPhases").querySelectorAll("[data-phdel]").forEach(b => {
       b.onclick = () => {
         const sc2 = forkIfActual();
         const r = S.withoutPhase(App.match, sc2, team, +b.dataset.phdel);
-        if (!r.validation.ok) { toast(r.validation.errors[0], "var(--crit-t)"); return; }
+        if (!r.validation.ok) { toast(r.validation.errors[0], "error"); return; }
         refreshScenario(r.scenario);
       };
     });
@@ -685,7 +724,7 @@ self.onmessage = (e) => {
         // ドラッグ確定 → 微調整を適用
         const sc = forkIfActual();
         const r = S.withTweak(App.match, sc, team, dr.slotId, dr.tw.dx, dr.tw.dy);
-        if (!r.validation.ok) { toast(r.validation.errors[0], "var(--crit-t)"); drawEditor(); return; }
+        if (!r.validation.ok) { toast(r.validation.errors[0], "error"); drawEditor(); return; }
         refreshScenario(r.scenario);
         return;
       }
@@ -694,9 +733,9 @@ self.onmessage = (e) => {
         const sc = forkIfActual();
         const r = S.withSlotSwap(App.match, sc, team, App.t, App.editorSel, dr.slotId);
         App.editorSel = null;
-        if (!r.validation.ok) { toast(r.validation.errors[0], "var(--crit-t)"); drawEditor(); return; }
+        if (!r.validation.ok) { toast(r.validation.errors[0], "error"); drawEditor(); return; }
         refreshScenario(r.scenario);
-        toast("配置を入替", GOLD);
+        toast("配置を入替", "gold");
       } else {
         App.editorSel = App.editorSel === dr.slotId ? null : dr.slotId;
         drawEditor();
@@ -710,23 +749,23 @@ self.onmessage = (e) => {
     const min = parseInt($("#fmMin").value, 10) || 0;
     const sc = forkIfActual();
     const r = S.withFormation(App.match, sc, team, min, shape);
-    if (!r.validation.ok) { toast(r.validation.errors[0], "var(--crit-t)"); return; }
+    if (!r.validation.ok) { toast(r.validation.errors[0], "error"); return; }
     refreshScenario(r.scenario);
-    toast(`${App.match.teams[team].name} → ${F.SHAPE_LABELS?.[shape] || shape}（${min <= 1 ? "開始" : min + "'"}）`, GOLD);
+    toast(`${App.match.teams[team].name} → ${F.SHAPE_LABELS?.[shape] || shape}（${min <= 1 ? "開始" : min + "'"}）`, "gold");
   };
   $("#fmClearTweaks").onclick = () => {
     if (!isSim() || !App.scenario.tweaks?.[App.rosterTab]) return;
     const next = S.fork(App.match, App.scenario);
     delete next.tweaks[App.rosterTab];
     refreshScenario(next);
-    toast("微調整を解除", GOLD);
+    toast("微調整を解除", "gold");
   };
   $("#fmReset").onclick = () => {
     if (!isSim()) return;
     const r = S.clearLineup(App.match, App.scenario, App.rosterTab);
     App.editorSel = null;
     refreshScenario(r.scenario);
-    toast(`${App.match.teams[App.rosterTab].name}の布陣を実試合に戻しました`, GOLD);
+    toast(`${App.match.teams[App.rosterTab].name}の布陣を実試合に戻しました`, "gold");
   };
 
   /* --------------------------- 交代適用 --------------------------- */
@@ -734,7 +773,7 @@ self.onmessage = (e) => {
     const sc = forkIfActual();
     const r = S.withSub(App.match, sc, team, { t, out, in: inn });
     if (!r.validation.ok) {
-      $("#subErrors").innerHTML = r.validation.errors.map(e => `⚠ ${e}`).join("<br>");
+      putMarkup($("#subErrors"), markup`${r.validation.errors.map((e, i) => markup`${i ? markup`<br>` : EMPTY}⚠ ${e}`)}`, "suberr");
       return false;
     }
     $("#subErrors").textContent = "";
@@ -743,7 +782,7 @@ self.onmessage = (e) => {
     refreshScenario(r.scenario);
     const pOut = App.match.teams[team].squad.find(q => q.no === out);
     const pIn = App.match.teams[team].squad.find(q => q.no === inn);
-    toast(`${S.tToLabel(App.match, t)} ${pOut.ja} → ${pIn.ja}`, seriesColor(team, true));
+    toast(`${S.tToLabel(App.match, t)} ${pOut.ja} → ${pIn.ja}`, teamKind(team));
     return true;
   };
 
@@ -758,32 +797,32 @@ self.onmessage = (e) => {
   $("#btnReset").onclick = () => {
     App.scenario = null; App.editorSel = null;
     buildScenarioChips(); buildSubList(); buildRoster(); drawEditor(); renderSuggestions(null); renderOutcome();
-    toast("実試合データに戻しました", "#94A2BD");
+    toast("実試合データに戻しました", "info");
   };
 
   // #80: 外的失点（仮定）の注入
   const buildShockTeamSel = () => {
     const sel = $("#shockTeam");
-    if (sel) sel.innerHTML = teamOrder().map(k => `<option value="${k}">${App.match.teams[k].name}</option>`).join("");
+    if (sel) putMarkup(sel, markup`${teamOrder().map(k => markup`<option value="${k}">${App.match.teams[k].name}</option>`)}`, "shockteam");
   };
   $("#shockAdd") && ($("#shockAdd").onclick = () => {
     const team = $("#shockTeam").value, min = +$("#shockMin").value, kind = $("#shockKind").value;
     const sc = forkIfActual();
     const r = S.withShockGoal(App.match, sc, { t: S.minuteToT(App.match, min), team, kind });
-    if (!r.validation.ok) { toast(r.validation.errors[0], "var(--crit-t)"); return; }
+    if (!r.validation.ok) { toast(r.validation.errors[0], "error"); return; }
     refreshScenario(r.scenario);
     toast(kind === "manual"
       ? `🧾 スコアを記帳 +1（${App.match.teams[team].name}・${min}'）— 実記録は不変（what-if）`
-      : `⚡ 仮定の外的失点を注入（${App.match.teams[team].name}・${min}'）— 実試合への断定ではありません`, GOLD);
+      : `⚡ 仮定の外的失点を注入（${App.match.teams[team].name}・${min}'）— 実試合への断定ではありません`, "gold");
   });
   // #128: 減点（記録/生成ゴールの手動取消）
   $("#removeAdd") && ($("#removeAdd").onclick = () => {
     const team = $("#shockTeam").value, min = +$("#removeMin").value;
     const sc = forkIfActual();
     const r = S.withRemoveGoal(App.match, sc, { team, t: S.minuteToT(App.match, min) });
-    if (!r.validation.ok) { toast(r.validation.errors[0], "var(--crit-t)"); return; }
+    if (!r.validation.ok) { toast(r.validation.errors[0], "error"); return; }
     refreshScenario(r.scenario);
-    toast(`➖ ${App.match.teams[team].name} の ${min}' 前後のゴールを取消（what-if・実記録は不変）`, GOLD);
+    toast(`➖ ${App.match.teams[team].name} の ${min}' 前後のゴールを取消（what-if・実記録は不変）`, "gold");
   });
 
   $("#btnAdvise").onclick = () => {
@@ -793,17 +832,18 @@ self.onmessage = (e) => {
   };
   const renderSuggestions = (adv) => {
     const box = $("#suggestions");
-    if (!adv) { box.innerHTML = ""; return; }
+    if (!adv) { box.replaceChildren(); return; }
     if (adv.suggestions.length === 0) {
-      box.innerHTML = `<div class="suggestion"><div class="why">交代枠が残っていないか、有効な候補がありません（残枠 ${adv.context.remaining}）</div></div>`;
+      putMarkup(box, markup`<div class="suggestion"><div class="why">交代枠が残っていないか、有効な候補がありません（残枠 ${adv.context.remaining}）</div></div>`, "advnone");
       return;
     }
-    box.innerHTML = adv.suggestions.map((s, i) => `
+    // 提案の一覧と文脈の行を 1 回で書く（後から差し込まない）
+    putMarkup(box, markup`${adv.suggestions.map((s, i) => markup`
       <div class="suggestion">
         <div class="head"><span class="eyebrow">#${i + 1}</span> OUT ${s.outJa} → IN ${s.inJa}
           <button class="btn" style="margin-left:auto;padding:3px 9px" data-adv="${i}">適用</button></div>
         <div class="why">${s.reason}</div>
-      </div>`).join("");
+      </div>`)}<div class="why" style="margin-top:6px;color:var(--faint)">文脈: 被危険度${Math.round(adv.context.oppDanger)} / 自危険度${Math.round(adv.context.ownDanger)} / 残枠${adv.context.remaining} — 全提案は規則検証済み</div>`, "advice");
     box.querySelectorAll("[data-adv]").forEach(btn => {
       btn.onclick = () => {
         const s = adv.suggestions[+btn.dataset.adv];
@@ -811,13 +851,11 @@ self.onmessage = (e) => {
         renderSuggestions(null);
       };
     });
-    box.insertAdjacentHTML("beforeend",
-      `<div class="why" style="margin-top:6px;color:var(--faint)">文脈: 被危険度${Math.round(adv.context.oppDanger)} / 自危険度${Math.round(adv.context.ownDanger)} / 残枠${adv.context.remaining} — 全提案は規則検証済み</div>`);
   };
 
   const buildScenarioChips = () => {
     const wrap = $("#scenarioChips");
-    wrap.innerHTML = "";
+    wrap.replaceChildren();
     const mk = (label, active, onclick, removable, sc) => {
       const c = document.createElement("span");
       c.className = "chip" + (active ? " active" : "");
@@ -860,17 +898,13 @@ self.onmessage = (e) => {
       for (let i = 0; i < (sc.subs[k] || []).length; i++) {
         const s = sc.subs[k][i];
         const o = T.squad.find(p => p.no === s.out), n = T.squad.find(p => p.no === s.in);
-        rows.push({ t: s.t, k, i, html: `<span class="min num">${s.min || S.tToLabel(App.match, s.t)}</span>` +
-          `<span class="pnum" style="background:${T.kit.shirt};color:${T.kit.number};width:20px;height:16px;font-size:9.5px;border-radius:3px;display:inline-flex;align-items:center;justify-content:center">${k[0]}</span>` +
-          `<span style="flex:1">${o?.ja ?? s.out} → <b>${n?.ja ?? s.in}</b></span>` });
+        rows.push({ t: s.t, k, i, body: markup`<span class="min num">${s.min || S.tToLabel(App.match, s.t)}</span><span class="pnum" style="background:${kitCss(T.kit, "shirt")};color:${kitCss(T.kit, "number")};width:20px;height:16px;font-size:9.5px;border-radius:3px;display:inline-flex;align-items:center;justify-content:center">${[...k][0]}</span><span style="flex:1">${o?.ja ?? s.out} → <b>${n?.ja ?? s.in}</b></span>` });
       }
       // #81: 退場（数的不利）行 — 赤カードで明示・✕で取り消し
       for (let i = 0; i < ((sc.outages && sc.outages[k]) || []).length; i++) {
         const og = sc.outages[k][i];
         const p = T.squad.find(q => q.no === og.no);
-        rows.push({ t: og.t, k, i, outage: true, html: `<span class="min num">${S.tToLabel(App.match, og.t)}</span>` +
-          `<span style="width:14px;height:18px;background:#C33;border-radius:2px;display:inline-block;box-shadow:0 0 0 1px rgba(255,255,255,.25)" title="退場"></span>` +
-          `<span style="flex:1"><b>${p?.ja ?? og.no}</b> 退場（${og.kind === "injury-no-sub" ? "負傷・枠なし" : "レッド"}）→ 10人</span>` });
+        rows.push({ t: og.t, k, i, outage: true, body: markup`<span class="min num">${S.tToLabel(App.match, og.t)}</span><span style="width:14px;height:18px;background:#C33;border-radius:2px;display:inline-block;box-shadow:0 0 0 1px rgba(255,255,255,.25)" title="退場"></span><span style="flex:1"><b>${p?.ja ?? og.no}</b> 退場（${og.kind === "injury-no-sub" ? "負傷・枠なし" : "レッド"}）→ 10人</span>` });
       }
     }
     // #123: 配置編集の履歴行 — 時刻グループごとに表示・✕で該当時刻のみ取り消し
@@ -888,9 +922,7 @@ self.onmessage = (e) => {
       }
       for (const [gt, g] of [...groups.entries()].sort((x, y) => x[0] - y[0])) {
         const what = g.n ? `${g.n}人${g.ball ? "＋ボール" : ""}` : "ボール";
-        rows.push({ t: gt, k: "E", i: gt, edit: true, html: `<span class="min num">${S.tToLabel(App.match, gt)}</span>` +
-          `<span title="配置編集">✏</span>` +
-          `<span style="flex:1">配置編集（${what}）— この時刻を通過</span>` });
+        rows.push({ t: gt, k: "E", i: gt, edit: true, body: markup`<span class="min num">${S.tToLabel(App.match, gt)}</span><span title="配置編集">✏</span><span style="flex:1">配置編集（${what}）— この時刻を通過</span>` });
       }
     }
     // #80: 外的失点（仮定）行 — ⚡で明示・✕で取り消し
@@ -900,22 +932,18 @@ self.onmessage = (e) => {
       const sg = sc.shockGoals[i];
       const T = App.match.teams[sg.team];
       const manual = sg.kind === "manual";
-      rows.push({ t: sg.t, k: sg.team, i, shock: true, html: `<span class="min num">${S.tToLabel(App.match, sg.t)}</span>` +
-        `<span title="${manual ? "スコア修正（記帳）" : "外的失点（仮定）"}">${manual ? "🧾" : "⚡"}</span>` +
-        `<span style="flex:1"><b>${T?.name ?? sg.team}</b> に${manual ? "得点を記帳" : "仮定ゴール"}（${SHOCK_JA[sg.kind] || sg.kind}）</span>` });
+      rows.push({ t: sg.t, k: sg.team, i, shock: true, body: markup`<span class="min num">${S.tToLabel(App.match, sg.t)}</span><span title="${manual ? "スコア修正（記帳）" : "外的失点（仮定）"}">${manual ? "🧾" : "⚡"}</span><span style="flex:1"><b>${T?.name ?? sg.team}</b> に${manual ? "得点を記帳" : "仮定ゴール"}（${Object.hasOwn(SHOCK_JA, sg.kind) ? SHOCK_JA[sg.kind] : sg.kind}）</span>` });
     }
     // #128: 減点行 — ➖ で明示・✕で取り消し
     for (let i = 0; i < (sc.removeGoals || []).length; i++) {
       const rg = sc.removeGoals[i];
       const T = App.match.teams[rg.team];
-      rows.push({ t: rg.t, k: rg.team, i, rmgoal: true, html: `<span class="min num">${S.tToLabel(App.match, rg.t)}</span>` +
-        `<span title="ゴール取消（what-if）">➖</span>` +
-        `<span style="flex:1"><b>${T?.name ?? rg.team}</b> のゴールを取消（手動・実記録は不変）</span>` });
+      rows.push({ t: rg.t, k: rg.team, i, rmgoal: true, body: markup`<span class="min num">${S.tToLabel(App.match, rg.t)}</span><span title="ゴール取消（what-if）">➖</span><span style="flex:1"><b>${T?.name ?? rg.team}</b> のゴールを取消（手動・実記録は不変）</span>` });
     }
     rows.sort((a, b) => a.t - b.t);
-    $("#subList").innerHTML = rows.map(r =>
-      `<div class="srow">${r.html}${isSim() ? `<button class="btn" style="padding:1px 7px;font-size:10px" data-del="${r.outage ? "o" : r.shock ? "q" : r.rmgoal ? "r" : r.edit ? "e" : "s"}:${r.k}:${r.i}">✕</button>` : ""}</div>`
-    ).join("");
+    putMarkup($("#subList"), markup`${rows.map(r =>
+      markup`<div class="srow">${r.body}${isSim() ? markup`<button class="btn" style="padding:1px 7px;font-size:10px" data-del="${r.outage ? "o" : r.shock ? "q" : r.rmgoal ? "r" : r.edit ? "e" : "s"}:${r.k}:${r.i}">✕</button>` : EMPTY}</div>`
+    )}`, "sublist");
     if (isSim()) {
       $("#subList").querySelectorAll("[data-del]").forEach(btn => {
         btn.onclick = () => {
@@ -939,7 +967,7 @@ self.onmessage = (e) => {
     const body = $("#outcomeBody");
     const oc = App.scenario.outcome;
     if (busy || !oc) {
-      body.innerHTML = `<div class="hint">危険度曲線から結果を再計算中…</div>`;
+      putMarkup(body, markup`<div class="hint">危険度曲線から結果を再計算中…</div>`, "outbusy");
       return;
     }
     const [a, b] = teamOrder();
@@ -948,35 +976,35 @@ self.onmessage = (e) => {
     for (const r of oc.removed) {
       const T = App.match.teams[r.team];
       const p = T.squad.find(q => q.no === r.no);
-      evRows.push(`<div class="ev del"><span class="min">${r.min || ""}</span>
+      evRows.push(markup`<div class="ev del"><span class="min">${r.min || ""}</span>
         <span><span class="txt">${T.name} ${p?.ja ?? r.no} のゴール</span><br><span class="why">消滅 — ${r.reason}</span></span></div>`);
     }
     for (const g of oc.added) {
       const T = App.match.teams[g.team];
       const p = g.no != null ? T.squad.find(q => q.no === g.no) : null;
-      const who = g.shock ? `<b>仮定ゴール</b>（得点者は特定しない）` : `<b>${p?.ja ?? g.no}</b> のゴール`;
-      evRows.push(`<div class="ev add"><span class="min">${g.min}</span>
+      const who = g.shock ? markup`<b>仮定ゴール</b>（得点者は特定しない）` : markup`<b>${p?.ja ?? g.no}</b> のゴール`;
+      evRows.push(markup`<div class="ev add"><span class="min">${g.min}</span>
         <span>${T.name} ${who}${g.shock ? " ⚡" : ""}<br><span class="why">${g.detail}</span></span></div>`);
     }
-    body.innerHTML = `
+    putMarkup(body, markup`
       <div class="scoreline">
         <span class="simscore num">${oc.score[a]}<span style="color:var(--gold)"> – </span>${oc.score[b]}</span>
         <span class="arrow">←</span>
         <span class="act num">実試合 ${oc.actualScore[a]}–${oc.actualScore[b]}</span>
-        ${changed ? "" : `<span class="chip" style="margin-left:auto">結果不変</span>`}
+        ${changed ? EMPTY : markup`<span class="chip" style="margin-left:auto">結果不変</span>`}
       </div>
-      ${evRows.join("")}
+      ${evRows}
       <div class="delta">
-        ${teamOrder().map(k => `
+        ${teamOrder().map(k => markup`
           <div class="d">
             <div class="k">${App.match.teams[k].nameEn || k} 機会創出Δ</div>
-            <div class="v" style="color:${seriesColor(k, true)}">${oc.teamDelta[k].deltaPct >= 0 ? "+" : ""}${oc.teamDelta[k].deltaPct}%</div>
-          </div>`).join("")}
+            <div class="v" style="color:${seriesCss(k, true)}">${oc.teamDelta[k].deltaPct >= 0 ? "+" : ""}${oc.teamDelta[k].deltaPct}%</div>
+          </div>`)}
       </div>
       <div class="hint">決定論 — 同じシナリオは常に同じ結果。判定は危険度プロセス曲線（20人・GK除外）に基づく。<br>
       これは「起こり得た未来」の<b>予測ではなく</b>、モデル規則による決定論的<b>再構成</b>です。
       実ゴールの再現はアンカー（記録準拠の再現指定）に基づくため、What-if の説明は因果の発見ではありません。</div>
-      ${oc.score[a] !== oc.score[b] ? `<div style="margin-top:8px"><button class="btn gold" id="btnRecovery">巻き返し案を比較（ビハインド側・モデル比較）</button></div><div id="recoveryBox"></div>` : ""}`;
+      ${oc.score[a] !== oc.score[b] ? markup`<div style="margin-top:8px"><button class="btn gold" id="btnRecovery">巻き返し案を比較（ビハインド側・モデル比較）</button></div><div id="recoveryBox"></div>` : EMPTY}`, "outcome");
     // #80(B): 巻き返しシナリオ・ビルダー
     const rbtn = $("#btnRecovery");
     if (rbtn) rbtn.onclick = () => {
@@ -984,20 +1012,20 @@ self.onmessage = (e) => {
       setTimeout(() => {
         const res = globalThis.RPDX.scenlib.recoveryPlans(App.match, App.scenario);
         const box = $("#recoveryBox");
-        if (!res.trailer || !res.plans.length) { box.innerHTML = `<div class="hint">有効な巻き返し候補がありません</div>`; rbtn.style.display = "none"; return; }
+        if (!res.trailer || !res.plans.length) { putMarkup(box, markup`<div class="hint">有効な巻き返し候補がありません</div>`, "recnone"); rbtn.style.display = "none"; return; }
         const [ta, tb] = teamOrder();
-        box.innerHTML = res.plans.map((pl, i) => `
+        putMarkup(box, markup`${res.plans.map((pl, i) => markup`
           <div class="suggestion">
             <div class="head"><span class="eyebrow">#${i + 1}</span> ${pl.label}
               <span class="num" style="margin-left:auto">${pl.score[ta]}–${pl.score[tb]}</span>
               <button class="btn" style="margin-left:8px;padding:3px 9px" data-rec="${i}">適用</button></div>
             <div class="why">目的関数 ${pl.objective}（Δ攻撃 ${pl.atkGainPct >= 0 ? "+" : ""}${pl.atkGainPct}% / 被リスク +${pl.riskPct}%）— 断定ではなくモデル上の比較</div>
-          </div>`).join("");
+          </div>`)}`, "recovery");
         box.querySelectorAll("[data-rec]").forEach(bn => bn.onclick = () => {
           const pl = res.plans[+bn.dataset.rec];
           pl.scenario.label = pl.label;
           refreshScenario(pl.scenario);
-          toast(`巻き返し案を適用 — ${pl.label}`, GOLD);
+          toast(`巻き返し案を適用 — ${pl.label}`, "gold");
         });
         rbtn.style.display = "none";
       }, 30);
@@ -1010,21 +1038,21 @@ self.onmessage = (e) => {
     OVL: "局所数的優位（人数）", TPA: "持続圧力（時間）", TRV: "侵攻速度（時間）",
   };
   const buildKikenTiles = () => {
-    $("#kikenTiles").innerHTML = teamOrder().map(k => `
+    putMarkup($("#kikenTiles"), markup`${teamOrder().map(k => markup`
       <div class="kiken-tile" style="margin-top:6px">
-        <span class="val num" id="kv-${k}" style="color:${seriesColor(k, true)}">0</span>
+        <span class="val num" id="kv-${k}" style="color:${seriesCss(k, true)}">0</span>
         <div><div class="lbl">${App.match.teams[k].name}の攻撃脅威</div><span class="chip ok" id="kc-${k}">OK</span></div>
-      </div>`).join("");
-    $("#modBars").innerHTML = teamOrder().map(k => `
+      </div>`)}`, "kiken");
+    putMarkup($("#modBars"), markup`${teamOrder().map(k => markup`
       <div style="margin-top:8px">
-        <div class="eyebrow" style="color:${seriesColor(k, true)}">${App.match.teams[k].nameEn || k}</div>
-        ${D.MODULES.map(m => `
+        <div class="eyebrow" style="color:${seriesCss(k, true)}">${App.match.teams[k].nameEn || k}</div>
+        ${D.MODULES.map(m => markup`
           <div class="modbar" title="${MODJA[m]}">
             <span class="k">${m}</span>
-            <div class="track"><div class="fill" id="mb-${k}-${m}" style="background:${seriesColor(k)}"></div></div>
+            <div class="track"><div class="fill" id="mb-${k}-${m}" style="background:${seriesCss(k)}"></div></div>
             <span class="v num" id="mv-${k}-${m}">0</span>
-          </div>`).join("")}
-      </div>`).join("");
+          </div>`)}
+      </div>`)}`, "modbars");
   };
 
   /* --------------------------- PSY パネル --------------------------- */
@@ -1039,37 +1067,37 @@ self.onmessage = (e) => {
     psyCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   const buildPsyPanel = () => {
-    $("#psyMomo").innerHTML = teamOrder().map(k => `
+    putMarkup($("#psyMomo"), markup`${teamOrder().map(k => markup`
       <div class="momo-row" title="心理モメンタム（イベント連鎖・忘却付き / テニス解析の移植）">
-        <span class="tag" style="color:${seriesColor(k, true)}">${k}</span>
+        <span class="tag" style="color:${seriesCss(k, true)}">${k}</span>
         <div class="momo-track"><div class="momo-zero"></div><div class="momo-fill" id="momo-${k}"></div></div>
         <span class="mv num" id="momoV-${k}">0</span>
-      </div>`).join("");
-    $("#psyTeams").innerHTML = teamOrder().map(k => `
+      </div>`)}`, "psymomo");
+    putMarkup($("#psyTeams"), markup`${teamOrder().map(k => markup`
       <div class="psy-team">
-        <div class="eyebrow" style="color:${seriesColor(k, true)}">${App.match.teams[k].nameEn || k} — 出場11人平均</div>
+        <div class="eyebrow" style="color:${seriesCss(k, true)}">${App.match.teams[k].nameEn || k} — 出場11人平均</div>
         <div class="psy-mini">
           <div class="cell"><div class="k">集中</div><div class="v num" id="psy-${k}-cn">—</div></div>
           <div class="cell"><div class="k">覚醒</div><div class="v num" id="psy-${k}-ar">—</div></div>
           <div class="cell"><div class="k">精神疲労</div><div class="v num" id="psy-${k}-mf">—</div></div>
           <div class="cell"><div class="k">HRV%</div><div class="v num" id="psy-${k}-hrv">—</div></div>
         </div>
-      </div>`).join("");
+      </div>`)}`, "psyteams");
     $("#psyHint").textContent = PSY.DISCLAIMER;
   };
   const updatePsyPanel = (psy) => {
     for (const k of teamOrder()) {
       const m = psy[k].momentum;                       // [-1.2, 1.2]
-      const fill = $(`#momo-${k}`);
+      const fill = $id(`momo-${k}`);
       const w = Math.min(Math.abs(m) / 1.2, 1) * 50;
-      fill.style.left = m >= 0 ? "50%" : `${50 - w}%`;
-      fill.style.width = `${w}%`;
-      fill.style.background = seriesColor(k, true);
-      $(`#momoV-${k}`).textContent = (m >= 0 ? "+" : "") + m.toFixed(2);
-      $(`#psy-${k}-cn`).textContent = Math.round(psy[k].cn);
-      $(`#psy-${k}-ar`).textContent = Math.round(psy[k].ar);
-      $(`#psy-${k}-mf`).textContent = Math.round(psy[k].mf);
-      $(`#psy-${k}-hrv`).textContent = Math.round(psy[k].hrv);
+      putStyle(fill, "left", cssNum(m >= 0 ? 50 : 50 - w, "%"), "momoleft");
+      putStyle(fill, "width", cssNum(w, "%"), "momowidth");
+      putStyle(fill, "background-color", seriesCss(k, true), "momocolor");
+      $id(`momoV-${k}`).textContent = (m >= 0 ? "+" : "") + m.toFixed(2);
+      $id(`psy-${k}-cn`).textContent = Math.round(psy[k].cn);
+      $id(`psy-${k}-ar`).textContent = Math.round(psy[k].ar);
+      $id(`psy-${k}-mf`).textContent = Math.round(psy[k].mf);
+      $id(`psy-${k}-hrv`).textContent = Math.round(psy[k].hrv);
     }
     drawPsySpark();
   };
@@ -1129,18 +1157,21 @@ self.onmessage = (e) => {
     const opts = ids.map(id => {
       const m = reg[id];
       const [a, b] = m.teamOrder || Object.keys(m.teams);
-      return `<option value="${id}"${m === App.match ? " selected" : ""}>${m.teams[a].name} ${m.meta.score[a]}–${m.meta.score[b]} ${m.teams[b].name}</option>`;
+      const label = `${m.teams[a].name} ${m.meta.score[a]}–${m.meta.score[b]} ${m.teams[b].name}`;
+      return m === App.match ? markup`<option value="${id}" selected>${label}</option>` : markup`<option value="${id}">${label}</option>`;
     });
     const inReg = ids.includes(App.match.meta.id) || App.match === templateMatchCache;
-    if (!inReg) opts.push(`<option value="__cur__" selected>📄 取込カスタム（${App.match.teams[App.match.teamOrder[0]].name}×${App.match.teams[App.match.teamOrder[1]].name}）</option>`);
-    opts.push(`<option value="${TPL_ID}"${isTpl && inReg ? " selected" : ""}>🧪 テンプレ試合（未較正・自チーム起点）</option>`);
-    sel.innerHTML = opts.join("");
+    if (!inReg) opts.push(markup`<option value="__cur__" selected>📄 取込カスタム（${App.match.teams[App.match.teamOrder[0]].name}×${App.match.teams[App.match.teamOrder[1]].name}）</option>`);
+    opts.push(isTpl && inReg
+      ? markup`<option value="${TPL_ID}" selected>🧪 テンプレ試合（未較正・自チーム起点）</option>`
+      : markup`<option value="${TPL_ID}">🧪 テンプレ試合（未較正・自チーム起点）</option>`);
+    putMarkup(sel, markup`${opts}`, "matchsel");
     sel.onchange = () => {
       if (sel.value === "__cur__") return;   // 現在の取込カスタム（何もしない）
-      const m = sel.value === TPL_ID ? getTemplateMatch() : reg[sel.value];
+      const m = sel.value === TPL_ID ? getTemplateMatch() : Object.hasOwn(reg, sel.value) ? reg[sel.value] : null;
       if (m && m !== App.match) {
         setMatch(m);
-        toast(`試合を切替 — ${m.meta.competition} ${m.meta.stage}`, GOLD);
+        toast(`試合を切替 — ${m.meta.competition} ${m.meta.stage}`, "gold");
       }
     };
   };
@@ -1148,7 +1179,7 @@ self.onmessage = (e) => {
   const buildZoneViewBtns = () => {
     const wrap = $("#zoneViewBtns");
     const opts = [["BOTH", "中立"], ...teamOrder().map(k => [k, App.match.teams[k].name + "目線"])];
-    wrap.innerHTML = "";
+    wrap.replaceChildren();
     for (const [v, label] of opts) {
       const b = document.createElement("button");
       b.className = "btn" + (App.zoneView === v ? " on" : "");
@@ -1162,47 +1193,46 @@ self.onmessage = (e) => {
     let worst = null;
     for (const k of teamOrder()) {
       const v = ix[k];
-      $(`#kv-${k}`).textContent = Math.round(v.total);
-      const chip = $(`#kc-${k}`);
+      $id(`kv-${k}`).textContent = Math.round(v.total);
+      const chip = $id(`kc-${k}`);
       chip.className = "chip " + STATUS[v.status];
       chip.textContent = v.status;
       for (const m of D.MODULES) {
-        $(`#mb-${k}-${m}`).style.width = clamp(v.mods[m], 0, 100) + "%";
-        $(`#mv-${k}-${m}`).textContent = Math.round(v.mods[m]);
+        putStyle($id(`mb-${k}-${m}`), "width", cssNum(clamp(v.mods[m], 0, 100), "%"), "modbar");
+        $id(`mv-${k}-${m}`).textContent = Math.round(v.mods[m]);
       }
       if (!worst || v.total > worst.total) worst = { ...v, team: k };
     }
     // ステータス帯
     const stCls = STATUS[worst.status];
     // #81: 数的状況バッジ（10 vs 11 等）— outages 発生中のみ表示
-    let numBadge = "";
+    let numBadge = EMPTY;
     {
       const sc = activeScenario();
       if (sc.outages) {
         const [a, b] = teamOrder();
         const na = Object.keys(E.rosterAt(App.match, sc, a, App.t).assign).length;
         const nb = Object.keys(E.rosterAt(App.match, sc, b, App.t).assign).length;
-        if (na !== nb) numBadge = `<span class="chip warn" title="数的不利（what-if）">${na} vs ${nb}</span> `;
+        if (na !== nb) numBadge = markup`<span class="chip warn" title="数的不利（what-if）">${na} vs ${nb}</span> `;
       }
     }
-    $("#sbText").innerHTML = numBadge + `<span class="chip ${stCls}">${worst.status}</span> ` +
-      (worst.status === "OK"
+    putMarkup($("#sbText"), markup`${numBadge}<span class="chip ${stCls}">${worst.status}</span> ${worst.status === "OK"
         ? "構造安定 — D²-Field 平常域"
-        : `${App.match.teams[worst.team].name}の攻撃脅威 ${Math.round(worst.total)} — ${worst.status === "CRITICAL" ? "失点危険域" : "警戒域"}`);
+        : `${App.match.teams[worst.team].name}の攻撃脅威 ${Math.round(worst.total)} — ${worst.status === "CRITICAL" ? "失点危険域" : "警戒域"}`}`, "sbtext");
     // 寄与TOP
     const rows = [];
     for (const k of teamOrder()) for (const c of ix[k].contrib.slice(0, 3)) rows.push({ ...c, team: k });
     rows.sort((a, b) => b.val - a.val);
-    $("#contribList").innerHTML = rows.slice(0, 5).map(c => {
+    putMarkup($("#contribList"), markup`${rows.slice(0, 5).map(c => {
       const T = App.match.teams[c.team];
       const p = T.squad.find(q => q.no === c.no);
-      return `<div class="contrib-row">
-        <span class="pnum" style="background:${T.kit.shirt};color:${T.kit.number};width:22px;height:18px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;font-family:var(--mono);font-weight:800">${c.no}</span>
+      return markup`<div class="contrib-row">
+        <span class="pnum" style="background:${kitCss(T.kit, "shirt")};color:${kitCss(T.kit, "number")};width:22px;height:18px;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;font-family:var(--mono);font-weight:800">${c.no}</span>
         <span style="width:74px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${p?.ja ?? c.no}</span>
-        <div class="track"><div style="height:100%;width:${clamp(c.val, 0, 1) * 100}%;background:${seriesColor(c.team)}"></div></div>
+        <div class="track"><div style="height:100%;width:${cssNum(clamp(c.val, 0, 1) * 100, "%")};background:${seriesCss(c.team)}"></div></div>
         <span class="num" style="font-family:var(--mono);color:var(--muted);width:26px;text-align:right">${(c.val * 100).toFixed(0)}</span>
       </div>`;
-    }).join("");
+    })}`, "contrib");
   };
 
   /* ----------------------------- インスペクタ ----------------------------- */
@@ -1212,15 +1242,15 @@ self.onmessage = (e) => {
     const p = T.squad.find(q => q.no === no);
     const isGK = p.pos === "GK";
     $("#inspNum").textContent = p.no;
-    $("#inspNum").style.background = isGK ? T.kit.gk : T.kit.shirt;
-    $("#inspNum").style.color = isGK ? T.kit.gkNumber : T.kit.number;
+    putStyle($("#inspNum"), "background-color", kitCss(T.kit, isGK ? "gk" : "shirt"), "inspbg");
+    putStyle($("#inspNum"), "color", kitCss(T.kit, isGK ? "gkNumber" : "number"), "inspfg");
     const nmOv = E.nameOverrideOf(App.match, activeScenario(), team, no);
     const dispJa = (nmOv && (nmOv.ja || nmOv.name)) || p.ja;
     $("#inspName").textContent = dispJa + (p.captain ? " ©" : "") + (nmOv || E.attrsOf(App.match, activeScenario(), team, no) !== p.attrs ? "" : "");
     $("#inspSub").textContent = `${(nmOv && nmOv.name) || p.name} · ${p.pos} · ${p.club} · ${p.caps}キャップ${p.goals ? ` ${p.goals}G` : ""}`;
     const A = E.attrsOf(App.match, activeScenario(), team, no);
-    $("#inspAttrs").innerHTML = [["速度", A.pac], ["持久", A.sta], ["守備", A.def], ["攻撃", A.att], ["技術", A.tec], ["空中", A.aer]]
-      .map(([k, v]) => `<div class="attr"><span>${k}</span><div class="track"><div class="fill" style="width:${v}%;background:${seriesColor(team)}"></div></div><span class="num">${v}</span></div>`).join("");
+    putMarkup($("#inspAttrs"), markup`${[["速度", A.pac], ["持久", A.sta], ["守備", A.def], ["攻撃", A.att], ["技術", A.tec], ["空中", A.aer]]
+      .map(([k, v]) => markup`<div class="attr"><span>${k}</span><div class="track"><div class="fill" style="width:${cssNum(v, "%")};background:${seriesCss(team)}"></div></div><span class="num">${v}</span></div>`)}`, "inspattrs");
     $("#inspector").classList.add("open");
     updateInspector(true);
     // 代謝負荷サマリ（#21 physio — チャンク計算・キャッシュ命中時は即時）
@@ -1241,32 +1271,36 @@ self.onmessage = (e) => {
     const nm = E.nameOverrideOf(App.match, activeScenario(), sel.team, sel.no);
     const p = App.match.teams[sel.team].squad.find(q => q.no === sel.no);
     const rows = ATTR_KEYS.map(([k, lbl]) =>
-      `<label style="display:flex;align-items:center;gap:6px;font-size:11px;margin:2px 0">${lbl}
+      markup`<label style="display:flex;align-items:center;gap:6px;font-size:11px;margin:2px 0">${lbl}
        <input type="range" min="20" max="99" value="${A[k]}" data-attr="${k}" style="flex:1">
-       <span class="num" data-num="${k}" style="width:24px;text-align:right">${A[k]}</span></label>`).join("");
+       <span class="num" data-num="${k}" style="width:24px;text-align:right">${A[k]}</span></label>`);
     // #81: 退場（数的不利 what-if）— 在場中・非GKのみ・現在時刻で発生
     const pres = E.presenceOf(App.match, activeScenario(), sel.team, sel.no);
     const canDismiss = p.pos !== "GK" && pres && App.t >= pres.from && App.t < pres.to;
-    $("#inspEditForm").innerHTML =
-      `<label style="display:block;font-size:11px">名前<input type="text" id="edName" value="${(nm && nm.ja) || p.ja}" style="width:100%"></label>`
-      + rows
-      + `<div style="display:flex;gap:6px;margin-top:6px"><button class="btn" id="edApply">適用</button><button class="btn" id="edReset">リセット</button></div>`
-      + (canDismiss ? `<div style="display:flex;gap:6px;margin-top:6px;align-items:center">
+    putMarkup($("#inspEditForm"), markup`<label style="display:block;font-size:11px">名前<input type="text" id="edName" value="${(nm && nm.ja) || p.ja}" style="width:100%"></label>${rows}<div style="display:flex;gap:6px;margin-top:6px"><button class="btn" id="edApply">適用</button><button class="btn" id="edReset">リセット</button></div>${canDismiss ? markup`<div style="display:flex;gap:6px;margin-top:6px;align-items:center">
            <button class="btn danger" id="edDismiss" title="この時刻に退場（what-if）— チームは10人に">🟥 ${S.tToLabel(App.match, App.t)} 退場</button>
            <select class="sel" id="edDismissShape" title="10人リシェイプ" style="flex:1">
              <option value="">自動 (${F.SHAPE_LABELS[F.tenManShapeFor(E.rosterAt(App.match, activeScenario(), sel.team, App.t).shape)]})</option>
-             ${["10_441","10_432","10_531"].map(k => `<option value="${k}">${F.SHAPE_LABELS[k]}</option>`).join("")}
-           </select></div>` : "")
-      + `<div class="chip est" style="margin-top:4px">能力値=モデル推定・編集はwhat-if（記録は不変）。位置は変わらず危険度の重みが変わります。</div>`;
+             ${["10_441","10_432","10_531"].map(k => markup`<option value="${k}">${F.SHAPE_LABELS[k]}</option>`)}
+           </select></div>` : EMPTY}<div class="chip est" style="margin-top:4px">能力値=モデル推定・編集はwhat-if（記録は不変）。位置は変わらず危険度の重みが変わります。</div>`, "inspedit");
     $("#inspEditForm").querySelectorAll("input[type=range]").forEach(r =>
-      r.oninput = () => { $("#inspEditForm").querySelector(`[data-num="${r.dataset.attr}"]`).textContent = r.value; });
+      r.oninput = () => { $("#inspEditForm").querySelector(`[data-num="${CSS.escape(r.dataset.attr)}"]`).textContent = r.value; });
     $("#edApply").onclick = () => {
+      const newName = $("#edName").value.trim();
+      const nameOv = newName && newName !== p.ja ? { ja: newName, name: newName, label: newName } : null;
+      if (nameOv) {
+        // 名前の編集も入口と同じ部品で確かめる。書き出すバンドルの形で確かめるので、
+        // 「書き出したものを読み戻せない」シナリオを作らない（SEC-01）。シナリオを変える前に確かめる。
+        const cur = activeScenario();
+        const probe = { ...cur, nameOverrides: { ...(cur.nameOverrides || {}), [sel.team]: { ...((cur.nameOverrides || {})[sel.team] || {}), [sel.no]: nameOv } } };
+        const chk = R.inputs.bundle(JSON.parse(SCN.serializeBundle(App.match, probe, null)));
+        if (!chk.ok) { toast("⚠ この名前は使えません: " + errText(chk.errors), "error"); return; }
+      }
       const sc = forkIfActual();
       const ov = {};
       $("#inspEditForm").querySelectorAll("input[type=range]").forEach(r => ov[r.dataset.attr] = +r.value);
       (sc.attrOverrides ??= {})[sel.team] ??= {}; sc.attrOverrides[sel.team][sel.no] = ov;
-      const newName = $("#edName").value.trim();
-      if (newName && newName !== p.ja) { (sc.nameOverrides ??= {})[sel.team] ??= {}; sc.nameOverrides[sel.team][sel.no] = { ja: newName, name: newName, label: newName }; }
+      if (nameOv) { (sc.nameOverrides ??= {})[sel.team] ??= {}; sc.nameOverrides[sel.team][sel.no] = nameOv; }
       refreshScenario(sc);
       $("#inspEditForm").style.display = "none";
       selectPlayer(sel.team, sel.no);
@@ -1284,10 +1318,10 @@ self.onmessage = (e) => {
       const sc = forkIfActual();
       const reshape = $("#edDismissShape").value || undefined;
       const r = S.withOutage(App.match, sc, sel.team, { t: App.t, no: sel.no, kind: "red-card", ...(reshape ? { reshape } : {}) });
-      if (!r.validation.ok) { toast(r.validation.errors[0], "var(--crit-t)"); return; }
+      if (!r.validation.ok) { toast(r.validation.errors[0], "error"); return; }
       refreshScenario(r.scenario);
       const T = App.match.teams[sel.team];
-      toast(`🟥 ${p.ja} 退場 — ${T.name}は10人（${r.dropped ? `後続の交代${r.dropped}件を取り下げ・` : ""}what-if）`, "#E8473B");
+      toast(`🟥 ${p.ja} 退場 — ${T.name}は10人（${r.dropped ? `後続の交代${r.dropped}件を取り下げ・` : ""}what-if）`, "red");
       $("#inspEditForm").style.display = "none";
       $("#inspector").classList.remove("open");
     });
@@ -1315,7 +1349,7 @@ self.onmessage = (e) => {
     const evs = E.eventsOf(App.match, activeScenario());
     const goals = evs.filter(e => e.type === "goal" && e.team === team && e.no === no && e.t <= App.t).length;
     const yellow = App.match.events.some(e => e.type === "yellow" && e.team === team && e.no === no && e.t <= App.t);
-    $("#inspStat").innerHTML = `${st.label}${goals ? ` · G×${goals}` : ""}${yellow ? ' · <span class="ycard"></span>' : ""}`;
+    putMarkup($("#inspStat"), markup`${st.label}${goals ? ` · G×${goals}` : ""}${yellow ? markup` · <span class="ycard"></span>` : EMPTY}`, "inspstat");
     // PSY（正準曲線が用意できてから — 決定論・非予測のヒューリスティック推定）
     const ps = psyReady() ? PSY.playerAt(App.match, activeScenario(), team, no, App.t) : null;
     App.lastPsySel = ps;
@@ -1520,18 +1554,18 @@ self.onmessage = (e) => {
       const tip = $("#tlTip");
       const t = toT(e);
       const cur = activeCurve() || actualCurve();
-      let html = `<b>${E.clockAt(App.match, t).disp}</b>`;
+      const parts = [markup`<b>${E.clockAt(App.match, t).disp}</b>`];
       if (cur) {
         const i = clamp(Math.round(t / 8), 0, cur.length - 1);
-        for (const k of teamOrder()) html += `<br><span style="color:${seriesColor(k, true)}">${k}</span> 危険度 ${Math.round(cur[i].v[k])}`;
+        for (const k of teamOrder()) parts.push(markup`<br><span style="color:${seriesCss(k, true)}">${k}</span> 危険度 ${Math.round(cur[i].v[k])}`);
       }
       const evs = E.eventsOf(App.match, activeScenario());
       const near = evs.filter(ev => Math.abs(ev.t - t) < 60 && ev.label);
-      if (near.length) html += `<br><span style="color:var(--muted)">${near[0].min || ""} ${near[0].label}${near[0].sim ? "〔SIM生成〕" : "〔記録〕"}</span>`;
-      tip.innerHTML = html;
+      if (near.length) parts.push(markup`<br><span style="color:var(--muted)">${near[0].min || ""} ${near[0].label}${near[0].sim ? "〔SIM生成〕" : "〔記録〕"}</span>`);
+      putMarkup(tip, markup`${parts}`, "tltip");
       tip.style.display = "block";
-      tip.style.left = Math.min(e.clientX + 14, window.innerWidth - 320) + "px";
-      tip.style.top = (e.clientY - 64) + "px";
+      putStyle(tip, "left", cssNum(Math.min(e.clientX + 14, window.innerWidth - 320), "px"), "tltipx");
+      putStyle(tip, "top", cssNum(e.clientY - 64, "px"), "tltipy");
     });
     cv.addEventListener("pointerup", () => { scrubbing = false; });
     cv.addEventListener("pointerleave", () => { $("#tlTip").style.display = "none"; });
@@ -1541,7 +1575,7 @@ self.onmessage = (e) => {
   const SPEEDS = [1, 4, 12, 30, 60];
   const buildSpeed = () => {
     const grp = $("#speedGrp");
-    grp.innerHTML = "";
+    grp.replaceChildren();
     for (const s of SPEEDS) {
       const b = document.createElement("button");
       b.textContent = "×" + s;
@@ -1568,12 +1602,59 @@ self.onmessage = (e) => {
   };
 
   /* ------------------------------ トースト ------------------------------ */
-  const toast = (text, color) => {
+  // 知らせ: 文は文字として、色は種類（class）で付ける（SEC-01）。
+  // 種類: info（通常）・error・gold・amber/blue（チームの色＝系列の明るい色）・red（退場）
+  const TOAST_KINDS = ["info", "error", "gold", "amber", "blue", "red"];
+  // 同時に出すのは 3 件まで。超えたらエラーでない古いものから消す（全部エラーのときだけ古いエラーを消す）。
+  // 同じ文が出ている間は足さずに時間を延ばす。回数を添えるのはエラーだけ
+  // （試合の出来事の知らせに「2 回目」が付くと、退場や 2 点目と読めるため）。
+  // 続けて断られても、知らせが積み重なって画面を覆わないようにする。
+  const TOAST_MAX = 3;
+  const toastsShown = [];   // 出ている知らせ（古い順）: { text, kind, el, count, n, timer }
+  const toastDrop = (t, fade) => {
+    const i = toastsShown.indexOf(t);
+    if (i >= 0) toastsShown.splice(i, 1);
+    clearTimeout(t.timer);
+    if (!fade) { t.el.remove(); return; }
+    t.el.style.opacity = "0"; t.el.style.transition = "opacity .4s";
+    setTimeout(() => t.el.remove(), 450);
+  };
+  // 失敗の知らせは、読み切れるよう長めに残す
+  const toastArm = (t) => { clearTimeout(t.timer); t.timer = setTimeout(() => toastDrop(t, true), t.kind === "error" ? 10000 : 3800); };
+  const toast = (text, kind) => {
+    const k = TOAST_KINDS.includes(kind) ? kind : "info";
+    const s = String(text);
+    const same = toastsShown.find((t) => t.text === s && t.kind === k);
+    if (same) {
+      if (k === "error") {
+        same.n++;
+        same.count.textContent = `（${same.n} 回目）`;
+        same.count.hidden = false;
+      }
+      toastArm(same);
+      return;
+    }
+    while (toastsShown.length >= TOAST_MAX) toastDrop(toastsShown.find((t) => t.kind !== "error") || toastsShown[0], false);
     const d = document.createElement("div");
     d.className = "toast";
-    d.innerHTML = `<span class="tdot" style="background:${color || "var(--muted)"}"></span><span>${text}</span>`;
+    const dot = document.createElement("span");
+    dot.className = "tdot k-" + k;
+    // 文と回数の印を 1 つの流れに置く。回数が付いても文の幅は縮まず、印は文の後ろに続くか次の行へ回る
+    const body = document.createElement("span");
+    body.className = "tbody";
+    const msg = document.createElement("span");
+    putText(msg, s, "toast");
+    const count = document.createElement("span");
+    count.className = "tcount";
+    count.hidden = true;
+    body.append(msg, count);
+    d.append(dot, body);
+    // 失敗の知らせは読み上げる（印は足す前に付ける）
+    if (k === "error") d.setAttribute("role", "alert");
     $("#toasts").appendChild(d);
-    setTimeout(() => { d.style.opacity = "0"; d.style.transition = "opacity .4s"; setTimeout(() => d.remove(), 450); }, 3800);
+    const t = { text: s, kind: k, el: d, count, n: 1, timer: 0 };
+    toastsShown.push(t);
+    toastArm(t);
   };
   // #134: ゴール・スロー・リプレイ — 得点通過時に ~5秒巻き戻してスローでゴール裏カメラ再生。
   // 既存 stateAt/アンカーのみ参照＝結果・再現性は不変（純カメラ+時刻演出）。編集フレーム中/多重発火は抑止。
@@ -1594,36 +1675,50 @@ self.onmessage = (e) => {
     App.replay = null;
     const badge = $("#replayBadge"); if (badge) badge.style.display = "none";
   };
+  // 試合の出来事の知らせの文と種類（得点・警告・退場・セーブ・PK・区切り）。ほかの種類は null。
+  // label は表示だけの欄で、手で書いた試合やライブの書き方では省かれうる。文字の label があれば
+  // 今までと同じ文にし、無いとき（文字でないときも）は種類と時刻（あればチーム名）で組み立てる。
+  const eventNote = (ev) => {
+    const label = typeof ev.label === "string" && ev.label !== "" ? ev.label : null;
+    const teams = App.match.teams;
+    const team = typeof ev.team === "string" && Object.hasOwn(teams, ev.team) ? (teams[ev.team]?.name ?? "") : "";
+    const tail = team === "" ? "" : ` ${team}`;
+    const when = () => ev.min || E.clockAt(App.match, ev.t).disp;
+    if (ev.type === "goal") return { kind: ev.sim ? "gold" : teamKind(ev.team),
+      text: label ? `GOAL ${ev.min || ""} ${label.replace(/^GOAL(〔SIM〕)? /, "")}` : `GOAL ${when()}${tail}` };
+    if (ev.type === "yellow") return { kind: "amber",
+      text: label ? `警告 ${ev.min || ""} ${label.replace("警告 ", "")}` : `警告 ${when()}${tail}` };
+    if (ev.type === "red") return { kind: "red",
+      text: label ? `退場 ${ev.min || ""} ${label.replace(/^退場 /, "")}` : `退場 ${when()}${tail}` };
+    if (ev.type === "save") return { kind: "blue", text: label || `セーブ ${when()}${tail}` };
+    if (ev.type === "penalty") return { kind: ev.scored ? teamKind(ev.team) : "blue",
+      text: `PK ${label ? ev.min || "" : when()} ${ev.scored ? "成功" : "失敗"}${label ? " " + label : tail}` };
+    if (ev.type === "halftime") return { kind: "info", text: label || `区切り ${when()}` };
+    if (ev.type === "fulltime") return { kind: "info", text: label || `試合終了 ${when()}` };
+    return null;
+  };
   const checkCrossings = (t0, t1) => {
     if (t1 - t0 <= 0 || t1 - t0 > App.speed * 0.6 + 2) return;
     const sc = activeScenario();
     for (const ev of E.eventsOf(App.match, sc)) {
       if (ev.t > t0 && ev.t <= t1) {
-        if (ev.type === "goal") {
-          toast(`GOAL ${ev.min || ""} ${ev.label.replace(/^GOAL(〔SIM〕)? /, "")}`, ev.sim ? GOLD : seriesColor(ev.team, true));
-          maybeGoalReplay(ev);   // #134: ゴール・スロー・リプレイ（純カメラ演出・SIM不変）
-        }
-        else if (ev.type === "yellow") toast(`警告 ${ev.min || ""} ${ev.label.replace("警告 ", "")}`, "#FFC61A");
-        else if (ev.type === "red") toast(`退場 ${ev.min || ""} ${ev.label.replace(/^退場 /, "")}`, "#E5484D");
-        else if (ev.type === "save") toast(ev.label, "#7FA6FF");
-        else if (ev.type === "penalty")
-          toast(`PK ${ev.min || ""} ${ev.scored ? "成功" : "失敗"}${ev.label ? " " + ev.label : ""}`,
-            ev.scored ? seriesColor(ev.team, true) : "#7FA6FF");
-        else if (ev.type === "halftime" || ev.type === "fulltime") toast(ev.label, "#94A2BD");
+        const note = eventNote(ev);
+        if (note) toast(note.text, note.kind);
+        if (ev.type === "goal") maybeGoalReplay(ev);   // #134: ゴール・スロー・リプレイ（純カメラ演出・SIM不変）
       }
     }
     for (const k of teamOrder()) for (const s of (sc.subs[k] || [])) {
       if (s.t > t0 && s.t <= t1) {
         const T = App.match.teams[k];
         const o = T.squad.find(p => p.no === s.out), n = T.squad.find(p => p.no === s.in);
-        toast(`交代 ${T.name} ${o?.ja} → ${n?.ja}`, seriesColor(k, true));
+        toast(`交代 ${T.name} ${o?.ja} → ${n?.ja}`, teamKind(k));
         buildRoster();
       }
     }
   };
 
   /* ------------------------------ モーダル ------------------------------ */
-  document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => $("#" + b.dataset.close).classList.remove("open"));
+  document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => $id(b.dataset.close).classList.remove("open"));
   document.querySelectorAll(".modal-back").forEach(m => m.addEventListener("pointerdown", (e) => { if (e.target === m) m.classList.remove("open"); }));
   $("#btnInfo").onclick = () => $("#modalInfo").classList.add("open");
   $("#btnModel").onclick = () => $("#modalModel").classList.add("open");
@@ -1639,28 +1734,29 @@ self.onmessage = (e) => {
       const shape = F.SHAPES[T.phases[0].shape];
       return shape.map(s => {
         const p = T.squad.find(q => q.no === T.phases[0].assign[s.id]);
-        return `<span class="chip" style="margin:2px 3px 2px 0">${p.no} ${p.ja}</span>`;
-      }).join("");
+        return markup`<span class="chip" style="margin:2px 3px 2px 0">${p.no} ${p.ja}</span>`;
+      });
     };
     // #92c: 出典表示を較正状態・シナリオ状態に整合させる（未較正/what-if で実記録の断定を出さない）
     const cal = m.meta.calibrated !== false;            // 収録実試合か（テンプレ/カスタムは false）
     const sim = isSim();                                // what-if シナリオが有効か
     const provNote = !cal
-      ? `<div class="chip est" style="margin:6px 0">この試合は<b>モデル生成（未較正・実測非依存）</b>。数値は決定論モデルの汎用推定で、公式記録の出典はありません。能力値・名前・背番号・配置は編集可（自チーム起点）。</div>`
-      : (sim ? `<div class="chip warn" style="margin:6px 0">現在 <b>what-if シナリオ</b>表示中 — 下記の記録・スコア・出典は<b>収録実試合</b>のもので、現在のシナリオ結果ではありません（シナリオ結果は右下「結果」パネル）。</div>` : "");
-    $("#infoBody").innerHTML = `
+      ? markup`<div class="chip est" style="margin:6px 0">この試合は<b>モデル生成（未較正・実測非依存）</b>。数値は決定論モデルの汎用推定で、公式記録の出典はありません。能力値・名前・背番号・配置は編集可（自チーム起点）。</div>`
+      : (sim ? markup`<div class="chip warn" style="margin:6px 0">現在 <b>what-if シナリオ</b>表示中 — 下記の記録・スコア・出典は<b>収録実試合</b>のもので、現在のシナリオ結果ではありません（シナリオ結果は右下「結果」パネル）。</div>` : EMPTY);
+    const motmP = m.meta.motm && Object.hasOwn(m.teams, m.meta.motm.team) ? m.teams[m.meta.motm.team].squad.find(p => p.no === m.meta.motm.no) : null;
+    putMarkup($("#infoBody"), markup`
       <h4>${m.meta.competition} ${m.meta.stage}</h4>
       <div style="color:var(--muted)">${m.meta.date} ${m.meta.kickoffLocal || ""} · ${m.meta.venue} · 観衆 ${m.meta.attendance.toLocaleString()}名 · 主審 ${m.meta.referee}</div>
-      <div style="font-size:21px;font-weight:300;margin:8px 0;letter-spacing:.04em">${m.teams[a].name} ${m.meta.score[a]} – ${m.meta.score[b]} ${m.teams[b].name}${cal ? "" : ' <span class="chip est" style="vertical-align:middle">モデル生成</span>'}</div>
+      <div style="font-size:21px;font-weight:300;margin:8px 0;letter-spacing:.04em">${m.teams[a].name} ${m.meta.score[a]} – ${m.meta.score[b]} ${m.teams[b].name}${cal ? EMPTY : markup` <span class="chip est" style="vertical-align:middle">モデル生成</span>`}</div>
       ${provNote}
-      ${m.meta.motm ? `<div class="chip warn">MOM ${m.teams[m.meta.motm.team].squad.find(p => p.no === m.meta.motm.no).ja}</div>` : ""}
+      ${motmP ? markup`<div class="chip warn">MOM ${motmP.ja}</div>` : EMPTY}
       <h4>スタメン${cal ? "（FIFA公式記録）" : "（モデル生成・未較正）"}</h4>
-      <div><b style="color:${seriesColor(a, true)}">${m.teams[a].name}</b>（${m.teams[a].phases[0].shape} / ${m.teams[a].coach}）</div>
+      <div><b style="color:${seriesCss(a, true)}">${m.teams[a].name}</b>（${m.teams[a].phases[0].shape} / ${m.teams[a].coach}）</div>
       <div style="margin:4px 0 8px">${xiRows(a)}</div>
-      <div><b style="color:${seriesColor(b, true)}">${m.teams[b].name}</b>（${m.teams[b].phases[0].shape} / ${m.teams[b].coach}）</div>
+      <div><b style="color:${seriesCss(b, true)}">${m.teams[b].name}</b>（${m.teams[b].phases[0].shape} / ${m.teams[b].coach}）</div>
       <div style="margin:4px 0 8px">${xiRows(b)}</div>
       <h4>スタッツ${cal ? "（実測 — 各行に出典 / プロバイダにより差があり得ます）" : "（モデル推定・未較正 — 実測の出典はありません）"}</h4>
-      <table class="stat-table">${(m.stats || []).map(s => `<tr><td class="a">${s[a] ?? s.BRA}</td><td class="k">${s.key}${cal && s.src ? `<div class="statsrc">出典: ${s.src}</div>` : ""}</td><td class="b">${s[b] ?? s.JPN}</td></tr>`).join("")}</table>
+      <table class="stat-table">${(m.stats || []).map(s => markup`<tr><td class="a">${s[a] ?? s.BRA}</td><td class="k">${s.key}${cal && s.src ? markup`<div class="statsrc">出典: ${s.src}</div>` : EMPTY}</td><td class="b">${s[b] ?? s.JPN}</td></tr>`)}</table>
       <h4>パスネットワーク上位（モデル推定 — 保持チェーン由来・実パス記録ではない）</h4>
       ${(() => {
         const range = E.playedRange(m);
@@ -1668,10 +1764,10 @@ self.onmessage = (e) => {
         return teamOrder().map(k => {
           const T = net[k];
           const nameOf = (no) => m.teams[k].squad.find(q => q.no === no)?.label ?? no;
-          const pairs = T.pairs.slice(0, 4).map(pr => `<span class="chip" style="margin:2px 3px 2px 0">${pr.a} ${nameOf(pr.a)} ⇄ ${pr.b} ${nameOf(pr.b)} ×${pr.n}</span>`).join("");
+          const pairs = T.pairs.slice(0, 4).map(pr => markup`<span class="chip" style="margin:2px 3px 2px 0">${pr.a} ${nameOf(pr.a)} ⇄ ${pr.b} ${nameOf(pr.b)} ×${pr.n}</span>`);
           const cent = T.central.slice(0, 3).map(c => `${c.no} ${nameOf(c.no)} ${(c.c * 100).toFixed(0)}%`).join(" · ");
-          return `<div style="margin:4px 0 8px"><b style="color:${seriesColor(k, true)}">${m.teams[k].name}</b>（推定パス${T.total}本）<br>${pairs}<br><span style="color:var(--muted);font-size:11px">次数中心性: ${cent}</span></div>`;
-        }).join("");
+          return markup`<div style="margin:4px 0 8px"><b style="color:${seriesCss(k, true)}">${m.teams[k].name}</b>（推定パス${T.total}本）<br>${pairs}<br><span style="color:var(--muted);font-size:11px">次数中心性: ${cent}</span></div>`;
+        });
       })()}
       <h4>相手分析体制の脆弱性プロファイル（モデル仮定 — 実在体制への断定ではない）</h4>
       ${(() => {
@@ -1679,16 +1775,13 @@ self.onmessage = (e) => {
         const declared = teamOrder().map(k => [k, O.setupOf(m, k)]).filter(([, s]) => s);
         const row = (label, p, setup) => {
           const sat = O.htSaturation(m, E.actualScenario(m), setup);   // #60: 前半の処理飽和
-          return `<tr><td class="k">${label}</td>` +
-          `<td>収集${p.budget.collect.toFixed(1)}分 / 会議${p.budget.meeting.toFixed(1)}分 / <b>共有 実質${sat.shareEff.toFixed(1)}分</b></td>` +
-          `<td title="前半の情報フロー圧/処理能力">${Math.round(sat.meanSat * 100)}%</td>` +
-          ["delay", "sway", "sysDep", "overall"].map(x => `<td title="${p.labels[x]}">${O.stars(p.scores[x])}</td>`).join("") + "</tr>";
+          return markup`<tr><td class="k">${label}</td><td>収集${p.budget.collect.toFixed(1)}分 / 会議${p.budget.meeting.toFixed(1)}分 / <b>共有 実質${sat.shareEff.toFixed(1)}分</b></td><td title="前半の情報フロー圧/処理能力">${Math.round(sat.meanSat * 100)}%</td>${["delay", "sway", "sysDep", "overall"].map(x => markup`<td title="${p.labels[x]}">${O.stars(p.scores[x])}</td>`)}</tr>`;
         };
-        const head = `<tr><td class="k"></td><td>HT15分の配分</td><td>飽和</td><td>遅延</td><td>ブレ</td><td>依存</td><td><b>総合</b></td></tr>`;
+        const head = markup`<tr><td class="k"></td><td>HT15分の配分</td><td>飽和</td><td>遅延</td><td>ブレ</td><td>依存</td><td><b>総合</b></td></tr>`;
         const body = declared.length
-          ? declared.map(([k, s]) => row(m.teams[k].name + "（宣言値）", O.profile(s), s)).join("")
-          : Object.values(O.ARCHETYPES).map(a2 => row(a2.label, O.profile(a2), a2)).join("");
-        return `<table class="stat-table" style="font-size:11px">${head}${body}</table>
+          ? declared.map(([k, s]) => row(m.teams[k].name + "（宣言値）", O.profile(s), s))
+          : Object.values(O.ARCHETYPES).map(a2 => row(a2.label, O.profile(a2), a2));
+        return markup`<table class="stat-table" style="font-size:11px">${head}${body}</table>
         <div style="color:var(--muted);font-size:11px;margin-top:2px">${declared.length ? "パック宣言の体制パラメータによる評価" : "本試合パックは体制未宣言 — 3類型アーキタイプの一般比較を表示"}。ハーフタイム（15分）の意思決定脆弱性を体制パラメータ（人数・段数・ツール/属人依存）から決定論算出。飽和=前半の情報フロー圧IFL(t)×体制の生成率÷処理能力の平均（#60）。</div>`;
       })()}
       <h4>実効フォーメーション & 形（モデル推定・現在時刻のスナップショット）</h4>
@@ -1697,12 +1790,10 @@ self.onmessage = (e) => {
         const vor = T2.voronoiShare(m, sc, t);
         const row = (k) => {
           const s = T2.shapeMetrics(m, sc, k, t);
-          return `<tr><td class="k"><b style="color:${seriesColor(k, true)}">${m.teams[k].name}</b></td>` +
-            `<td>${s.effShape}</td><td>${s.width.toFixed(0)}</td><td>${s.depth.toFixed(0)}</td>` +
-            `<td>${Math.round(s.area)}</td><td>${s.lineGap.toFixed(1)}</td><td>${Math.round(vor[k] * 100)}%</td></tr>`;
+          return markup`<tr><td class="k"><b style="color:${seriesCss(k, true)}">${m.teams[k].name}</b></td><td>${s.effShape}</td><td>${s.width.toFixed(0)}</td><td>${s.depth.toFixed(0)}</td><td>${Math.round(s.area)}</td><td>${s.lineGap.toFixed(1)}</td><td>${Math.round(vor[k] * 100)}%</td></tr>`;
         };
-        const head = `<tr><td class="k"></td><td>実効ライン</td><td>幅m</td><td>縦m</td><td>凸包m²</td><td>ライン間m</td><td>占有</td></tr>`;
-        return `<table class="stat-table" style="font-size:11px">${head}${teamOrder().map(row).join("")}</table>
+        const head = markup`<tr><td class="k"></td><td>実効ライン</td><td>幅m</td><td>縦m</td><td>凸包m²</td><td>ライン間m</td><td>占有</td></tr>`;
+        return markup`<table class="stat-table" style="font-size:11px">${head}${teamOrder().map(row)}</table>
         <div style="color:var(--muted);font-size:11px;margin-top:2px">現在時刻 ${E.clockAt(m, t).disp} の合成配置から中立に算出（宣言陣形ではなく実際の並び）。凸包面積=小さいほどコンパクト。占有=Voronoi近似の空間支配率。位置・結果には影響しない読み取り専用の解釈。</div>`;
       })()}
       <h4>守備構造 v1（#117 — モデル推定・読み取り専用）</h4>
@@ -1710,12 +1801,12 @@ self.onmessage = (e) => {
         <div style="color:var(--muted);font-size:11px;margin-top:2px">被CPR/被PLV/被OVL/被TRV（相手に許した量）と非保持時ブロック（GK除外・ボール相対）。実測ではなくモデル推定上の観察です。</div></div>
       <h4>イベント（クリックでジャンプ）</h4>
       ${m.events.filter(e => e.label && e.type !== "kickoff").map(e =>
-        `<div style="cursor:pointer;padding:2px 0" data-jump="${e.t}"><span class="mono" style="color:var(--muted)">${e.min || E.clockAt(m, e.t).disp}</span> ${e.label}</div>`).join("")}
+        markup`<div style="cursor:pointer;padding:2px 0" data-jump="${e.t}"><span class="mono" style="color:var(--muted)">${e.min || E.clockAt(m, e.t).disp}</span> ${e.label}</div>`)}
       <h4>データ出典</h4>
       <div style="color:var(--muted);font-size:11.5px">${cal
-        ? `背番号・XI・交代・警告・得点・スタッツは本試合の<b>公式記録</b>（FIFA Tactical Line-up / Match Report・Wikipedia・ESPN 照合）に基づく。選手座標・能力値は実スタッツと実況記述に整合するよう較正した決定論モデル。`
-        : `本試合は<b>モデル生成（未較正・実測非依存）</b>。すべての数値は選手情報のみから決定論生成した汎用推定で、<b>公式記録の出典はありません</b>。自チームの構成に合わせて能力値・名前・背番号・配置を編集し、JSON で往復共有できます。`}${m.meta.note ? " " + m.meta.note : ""}</div>
-      <div style="color:var(--faint);font-size:11px;margin-top:8px;font-family:var(--mono)">RPD-X v${R.VERSION || "?"}</div>`;
+        ? markup`背番号・XI・交代・警告・得点・スタッツは本試合の<b>公式記録</b>（FIFA Tactical Line-up / Match Report・Wikipedia・ESPN 照合）に基づく。選手座標・能力値は実スタッツと実況記述に整合するよう較正した決定論モデル。`
+        : markup`本試合は<b>モデル生成（未較正・実測非依存）</b>。すべての数値は選手情報のみから決定論生成した汎用推定で、<b>公式記録の出典はありません</b>。自チームの構成に合わせて能力値・名前・背番号・配置を編集し、JSON で往復共有できます。`}${m.meta.note ? " " + m.meta.note : ""}</div>
+      <div style="color:var(--faint);font-size:11px;margin-top:8px;font-family:var(--mono)">RPD-X v${R.VERSION || "?"}</div>`, "info");
     $("#infoBody").querySelectorAll("[data-jump]").forEach(d => d.onclick = () => {
       App.t = +d.dataset.jump - 8;
       $("#modalInfo").classList.remove("open");
@@ -1730,21 +1821,21 @@ self.onmessage = (e) => {
         const rows = teamOrder().map(k => {
           const c = prof.conceded[k];
           const blk = T2.defenseBlock(m, sc, k) || {};
-          return `<tr><td class="k"><b style="color:${seriesColor(k, true)}">${m.teams[k].name}</b></td>
+          return markup`<tr><td class="k"><b style="color:${seriesCss(k, true)}">${m.teams[k].name}</b></td>
             <td>${c.CPR}</td><td>${c.PLV}</td><td>${c.OVL}</td><td>${c.TRV}</td><td>${c.total}</td>
             <td>${blk.lineHeight ?? "—"}</td><td>${blk.width ?? "—"}×${blk.depth ?? "—"}</td><td>${blk.slideGap ?? "—"}</td><td>${blk.centralClosure ?? "—"}</td></tr>`;
-        }).join("");
-        $("#defStructBox").innerHTML = `
+        });
+        putMarkup($("#defStructBox"), markup`
           <table class="stat-table" style="font-size:11px">
             <tr><td class="k"></td><td>被CPR</td><td>被PLV</td><td>被OVL</td><td>被TRV</td><td>被KIKEN</td><td>ライン高m</td><td>幅×縦m</td><td>スライド差m</td><td>中央閉鎖</td></tr>
             ${rows}</table>
-          <div style="color:var(--muted);font-size:11px;margin-top:2px">被○○=相手に許した量（小さいほど消せている）。ブロックは非保持時のみ・GK除外。中央閉鎖=ボール→自ゴール中央3レーンの遮断率（def編集で変化=#106接続）。モデル推定上の観察であり実測・断定ではありません。</div>`;
+          <div style="color:var(--muted);font-size:11px;margin-top:2px">被○○=相手に許した量（小さいほど消せている）。ブロックは非保持時のみ・GK除外。中央閉鎖=ボール→自ゴール中央3レーンの遮断率（def編集で変化=#106接続）。モデル推定上の観察であり実測・断定ではありません。</div>`, "defstruct");
       }, 30);
     };
   };
 
   const buildModelModal = () => {
-    $("#modelBody").innerHTML = `
+    putMarkup($("#modelBody"), markup`
       <h4>D²-Field v2 — 距離だけでなく、人数と時間も語る</h4>
       v1は「20人の相対距離」だけで危険度を合成していました。v2はそこに<b>人数</b>（局所数的優位・最終ライン欠員）と
       <b>時間</b>(持続圧力の減衰積分・ボールの侵攻速度)を加えた6モジュール構造です。
@@ -1818,7 +1909,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       <h4>検証を実行 — UQ（区間つきの断定・Issue #19）</h4>
       <div>D²-Field の「ゴール30秒前警報」を<b>全収録試合</b>で評価し、Wilson 90%信頼区間つきで表示します。</div>
       <div style="margin:8px 0"><button class="btn gold" id="btnRunUQ">全収録試合で警報性能を評価</button></div>
-      <div class="formula" id="uqOut">未実行（ボタンで評価 — 曲線未計算の試合は先に計算します）</div>`;
+      <div class="formula" id="uqOut">未実行（ボタンで評価 — 曲線未計算の試合は先に計算します）</div>`, "model");
     $("#btnRunUQ").onclick = () => {
       const out = $("#uqOut");
       const matches = Object.values(R.data.MATCHES || { [App.match.meta.id]: App.match });
@@ -1840,8 +1931,15 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
 
   $("#customTemplate").onclick = () => { $("#customJson").value = JSON.stringify(G.template(), null, 2); };
   $("#customLoad").onclick = () => {
+    let cfg;
+    try { cfg = JSON.parse($("#customJson").value); }
+    catch (err) { $("#customErr").textContent = "⚠ JSON 解析に失敗: " + err.message; return; }
+    // 形を先に確かめる（SEC-01）。断ったら理由を出し、いまの試合はそのまま
+    const shape = R.inputs.matchCfg(cfg);
+    if (!shape.ok) { $("#customErr").textContent = "⚠ " + errText(shape.errors); return; }
+    // ライブの保存データを断ったまま選んでいないときは、ライブの名簿を変えない（上書きの元になる）
+    if (liveState.session && holds.live) { $("#customErr").textContent = "⚠ 先にライブの帯で、保存されていたデータの扱いを選んでください"; return; }
     try {
-      const cfg = JSON.parse($("#customJson").value);
       const m = G.createMatch(cfg);
       // ライブ中なら、入力済みの記録を保ったまま名簿だけ差し替える（#182）
       if (liveState.session) {
@@ -1851,7 +1949,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       } else setMatch(m);
       $("#customErr").textContent = "";
       $("#modalCustom").classList.remove("open");
-      toast("カスタム試合を読み込みました（モデル生成）", "#7FA6FF");
+      toast("カスタム試合を読み込みました（モデル生成）", "blue");
     } catch (err) {
       $("#customErr").textContent = "⚠ " + err.message;
     }
@@ -1859,30 +1957,113 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   $("#customBack").onclick = () => {
     setMatch(getTemplateMatch());
     $("#modalCustom").classList.remove("open");
-    toast("既定のテンプレ（チームA×チームB）に戻しました", "#7FA6FF");
+    toast("既定のテンプレ（チームA×チームB）に戻しました", "blue");
+  };
+
+  /* ---- 書き出しの口（1 つだけ） ----
+     渡された文字列を 1 バイトも変えずに 1 つのファイルとして落とす。いまの状態を直列化した文字列も、
+     端末に保存されていた元の文字列も、ここを通す（断ったデータを失わない・SEC-01）。 */
+  const downloadText = (text, filename) => {
+    const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+
+  /* ---- 断ったデータを失わない（SEC-01） ----
+     端末に保存されていたデータを断ったら、常に見える場所に「元のデータを書き出す」「破棄して続ける」を出す。
+     選ぶまで、その保存枠へ書く操作を止める（自動で消さない・上書きしない）。保存キーは増やさない。
+       scenario … カスタム試合の画面（#bundleMsg の横）。選ぶまで「端末に保存」を押せない
+       live ……… ライブの帯（#liveEnd と同じ形）。選ぶまで開始と出来事の入力を押せない・停止中を出す
+       pk ………… PK の記録の画面（#pkHist の上）。選ぶまで「記録に残す」を押せない */
+  const holds = { scenario: null, live: null, pk: null };
+  const applyHolds = () => {
+    const bs = $("#bundleStore");
+    if (bs) bs.disabled = !!holds.scenario;
+    const bar = $("#liveBar");
+    if (!bar) return;
+    bar.classList.toggle("held", !!holds.live);
+    for (const el of bar.querySelectorAll("button, input, select")) {
+      if (el.id === "liveExit" || el.closest(".hold-box")) continue;
+      el.disabled = !!holds.live || (el.id === "pkKeep" && !!holds.pk);
+    }
+  };
+  // 対になっていないサロゲートを含むか。書き出しは UTF-8 なので、その文字は置き換わる（知らせるだけ・元の文字列は変えない）
+  const wellFormed = (s) => typeof s !== "string" || (typeof s.isWellFormed === "function" ? s.isWellFormed()
+    : !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s));
+  // 箱の文。元のデータに対になっていない文字があるときだけ、書き出すと置き換わることを足す
+  const holdText = (why, note, raw) => `${why}。${note}`
+    + (wellFormed(raw) ? "" : "。元のデータに対になっていない文字があるため、書き出すと一部の文字は置き換わります");
+  const showHold = (slot, box, { why, note, raw, file, discard, onRelease }) => {
+    if (!box) return;
+    holds[slot] = { raw, why };
+    box.replaceChildren();
+    box.style.display = "";                        // 先に見える状態にしてから文を入れる（読み上げを確実にする）
+    const msg = document.createElement("span");
+    msg.className = "hold-msg";
+    msg.setAttribute("role", "alert");            // #42: 出したことを読み上げる
+    putText(msg, holdText(why, note, raw), "holdmsg");
+    const exp = document.createElement("button");
+    exp.className = "btn";
+    exp.textContent = "元のデータを書き出す";
+    exp.setAttribute("aria-label", "保存されていた元のデータを、そのまま書き出す");
+    const del = document.createElement("button");
+    del.className = "btn danger";
+    del.textContent = "破棄して続ける";
+    del.setAttribute("aria-label", "保存されていたデータを消して続ける");
+    const release = (how) => {
+      holds[slot] = null;
+      box.style.display = "none";
+      box.replaceChildren();
+      applyHolds();
+      if (onRelease) onRelease(how);
+    };
+    exp.onclick = () => {
+      try { downloadText(raw, file); }
+      catch (e) { putText(msg, "⚠ 書き出し失敗: " + (e && e.message), "holderr"); return; }
+      release("export");
+    };
+    del.onclick = () => {
+      try { discard(); } catch { /* 消せない端末でも先へ進める（次の保存で上書きされる） */ }
+      release("discard");
+    };
+    box.append(msg, exp, del);
+    applyHolds();
+    exp.focus();                                   // #42: 出したらフォーカスを移す
   };
 
   /* ---- #91: シナリオ JSON 往復（端末内のみ・送信/蓄積なし・golden安全） ---- */
-  const bMsg = (t, err) => { const el = $("#bundleMsg"); if (el) { el.textContent = t; el.style.color = err ? "var(--crit-t)" : "var(--muted)"; } };
+  const bMsg = (t, err) => { const el = $("#bundleMsg"); if (el) { putText(el, t, "bmsg"); el.classList.toggle("err", !!err); } };
   const applyBundle = (text, src) => {
-    // #91残: バンドルは自己完結 — customMatch があれば未較正試合を完全再構築してから適用。
-    //   収録試合IDのバンドルなら該当試合へ自動切替（別試合へ誤適用しない）。
-    let obj = text;
+    // 反映の順番（SEC-01）: 1) 文書全体を形だけ確かめる 2) エンジンの控えを消す 3) 候補の試合で解析する
+    //   4) 合格なら試合を差し替える。不合格なら控えを消し直し、いまの試合と利用者の作業はそのまま残す。
+    //   試合を差し替える関数はシナリオの一覧・時刻・選択・視点を初期化するので、合格するまで呼ばない。
+    let obj;
     try { obj = typeof text === "string" ? JSON.parse(text) : text; }
     catch (e) { bMsg("⚠ JSON 解析に失敗: " + (e && e.message), true); return false; }
+    const shape = R.inputs.bundle(obj);
+    if (!shape.ok) { bMsg("⚠ 取り込めない形です: " + errText(shape.errors), true); return false; }
+    dropEngineCaches();
+    const fail = (msg) => { dropEngineCaches(); bMsg(msg, true); return false; };
+    // #91残: バンドルは自己完結 — customMatch があれば未較正試合を候補として再構築する。
+    //   収録試合IDのバンドルなら該当試合を候補にする（別試合へ誤適用しない）。
+    let cand = App.match;
     if (obj && obj.customMatch) {
-      try { setMatch(G.createMatch(obj.customMatch)); }
-      catch (e) { bMsg("⚠ カスタム試合の再構築に失敗: " + (e && e.message), true); return false; }
-    } else if (obj && obj.match && R.data.MATCHES[obj.match] && obj.match !== App.match.meta.id) {
-      setMatch(R.data.MATCHES[obj.match]);
+      try { cand = G.createMatch(obj.customMatch); }
+      catch (e) { return fail("⚠ カスタム試合の再構築に失敗: " + (e && e.message)); }
+    } else if (obj && typeof obj.match === "string" && hasMatch(obj.match) && obj.match !== App.match.meta.id) {
+      cand = R.data.MATCHES[obj.match];
     }
-    const r = R.scenlib.parseBundle(App.match, obj);
-    if (r.error) { bMsg("⚠ " + r.error, true); return false; }
-    if (!r.validation || !r.validation.ok) { bMsg("⚠ 検証NG: " + ((r.validation && r.validation.errors) || []).join(" / "), true); return false; }
+    let r;
+    try { r = SCN.parseBundle(cand, obj); }
+    catch (e) { return fail("⚠ 解析に失敗: " + (e && e.message)); }
+    if (r.error) return fail("⚠ " + r.error);
+    if (!r.validation || !r.validation.ok) return fail("⚠ 検証NG: " + errText(r.validation && r.validation.errors));
+    if (cand !== App.match) setMatch(cand);
     refreshScenario(r.scenario);
     if (r.frame) App.editFrame = r.frame;
     $("#modalCustom").classList.remove("open");
-    toast("シナリオを取り込みました（端末内）" + (src ? "・" + src : ""), "#7FA6FF");
+    toast("シナリオを取り込みました（端末内）" + (src ? "・" + src : ""), "blue");
     return true;
   };
   const readBundleFile = (file) => {
@@ -1893,12 +2074,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     rd.readAsText(file);
   };
   $("#bundleExport") && ($("#bundleExport").onclick = () => {
-    const sc = activeScenario();
-    const json = R.scenlib.serializeBundle(App.match, sc, App.editFrame || null, { live: liveState.session });
+    const json = SCN.serializeBundle(App.match, activeScenario(), App.editFrame || null, { live: liveState.session });
     try {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-      a.download = "rpdx-scenario.json"; a.click();
+      downloadText(json, "rpdx-scenario.json");
       bMsg("書き出し完了（" + json.length + "B）— 端末内のみ");
     } catch (e) { bMsg("⚠ 書き出し失敗: " + (e && e.message), true); }
   });
@@ -1916,16 +2094,28 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   // localStorage（任意・端末内のみ・サーバ非経由）
   const LS_KEY = "rpdx.scenario.v1";
   $("#bundleStore") && ($("#bundleStore").onclick = () => {
+    if (holds.scenario) return;   // 断ったデータの扱いを選ぶまで上書きしない
     try {
-      localStorage.setItem(LS_KEY, R.scenlib.serializeBundle(App.match, activeScenario(), App.editFrame || null, { live: liveState.session }));
+      localStorage.setItem(LS_KEY, SCN.serializeBundle(App.match, activeScenario(), App.editFrame || null, { live: liveState.session }));
       bMsg("この端末に保存しました（localStorage・送信なし）");
     } catch (e) { bMsg("⚠ 端末保存に失敗: " + (e && e.message), true); }
   });
   $("#bundleRestore") && ($("#bundleRestore").onclick = () => {
     let text = null;
-    try { text = localStorage.getItem(LS_KEY); } catch { /* ignore */ }
+    try { text = localStorage.getItem(LS_KEY); } catch { /* 読めない端末 */ }
     if (!text) { bMsg("⚠ 端末に保存されたシナリオがありません", true); return; }
-    applyBundle(text, "端末");
+    if (applyBundle(text, "端末")) return;
+    // 断った: 端末の保存は消さない。選ぶまで「端末に保存」で上書きさせない（理由は #bundleMsg）
+    showHold("scenario", $("#bundleHold"), {
+      why: "端末に保存されていたシナリオを読み込めませんでした（理由は上）",
+      note: "「元のデータを書き出す」か「破棄して続ける」を選ぶまで「端末に保存」は押せません",
+      raw: text, file: "rpdx-scenario-saved.json",
+      discard: () => localStorage.removeItem(LS_KEY),
+      onRelease: (how) => {
+        bMsg(how === "export" ? "元のデータを書き出しました。「端末に保存」で上書きできます" : "保存されていたシナリオを破棄しました");
+        const bs = $("#bundleStore"); if (bs) bs.focus();
+      },
+    });
   });
 
   /* --------------------------- ライブ実況（#180） ---------------------------
@@ -1949,20 +2139,62 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   const LIVE_LS = "rpdx.live.autosave.v1";
   const liveSave = () => {
     if (!liveState.session) return;
+    if (holds.live) return;   // 断った自動保存は、扱いを選ぶまで上書きしない（SEC-01）
     try {
       localStorage.setItem(LIVE_LS, R.scenlib.serializeBundle(App.match, E.actualScenario(App.match), null, { live: liveState.session }));
     } catch { /* 保存不可の端末でも動作は続ける */ }
   };
   const liveHasSaved = () => { try { return !!localStorage.getItem(LIVE_LS); } catch { return false; } };
+  // 前回の続き。反映の順番（SEC-01）どおり、全体を確かめてから差し替える。失敗は握りつぶさず、
+  // 断った保存は消さずにライブの帯で「書き出す／破棄して続ける」を選ばせる（選ぶまで入力を止める）。
+  // 断った自動保存を止めて選択を出す（書き出す／破棄して続ける）。保存は消さない
+  const liveHoldSaved = (text, why) => {
+    liveLog("⚠ 保存されていたライブを読み込めませんでした: " + why);
+    const wrap = $("#liveSubPick");
+    if (wrap) { wrap.style.display = "none"; wrap.replaceChildren(); }
+    showHold("live", $("#liveHold"), {
+      why: "保存されていたライブを読み込めませんでした（" + why + "）",
+      note: "選ぶまでライブは停止中で、開始と出来事の入力はできません",
+      raw: text, file: "rpdx-live-saved.json",
+      discard: () => localStorage.removeItem(LIVE_LS),
+      onRelease: (how) => {
+        liveRenderBar();
+        liveLog(how === "export" ? "元のデータを書き出しました。入力すると自動保存で上書きされます" : "保存されていたライブを破棄しました");
+        const st = $("#liveStart"); if (st) st.focus();
+      },
+    });
+    liveRenderBar();
+  };
+  // 自動保存の形だけを確かめる（エンジンは呼ばない）。読めなければ理由、読めれば null
+  const liveSavedShape = (text) => {
+    let obj;
+    try { obj = JSON.parse(text); } catch { return { why: "JSON として読めません" }; }
+    const shape = R.inputs.bundle(obj);
+    if (!shape.ok) return { why: errText(shape.errors) };
+    if (!obj || !obj.live) return { why: "ライブの記録が入っていません" };
+    return { obj };
+  };
   const liveRestore = () => {
     let text = null;
-    try { text = localStorage.getItem(LIVE_LS); } catch { /* ignore */ }
+    try { text = localStorage.getItem(LIVE_LS); } catch { /* 読めない端末 */ }
     if (!text) { liveLog("この端末に保存されたライブはありません"); return false; }
-    let obj = null;
-    try { obj = JSON.parse(text); } catch { liveLog("保存の読み取りに失敗しました"); return false; }
-    if (obj.customMatch) { try { setMatch(G.createMatch(obj.customMatch)); } catch { /* 既定のまま */ } }
-    const r = R.scenlib.parseBundle(App.match, obj);
-    if (!r || !r.live) { liveLog("保存にライブの記録が入っていません"); return false; }
+    const reject = (why) => { dropEngineCaches(); liveHoldSaved(text, why); return false; };
+    const chk = liveSavedShape(text);
+    if (chk.why) return reject(chk.why);
+    const obj = chk.obj;
+    dropEngineCaches();
+    let cand = App.match;
+    if (obj.customMatch) {
+      try { cand = G.createMatch(obj.customMatch); }
+      catch (e) { return reject("名簿を作れません: " + (e && e.message)); }
+    }
+    let r;
+    try { r = SCN.parseBundle(cand, obj); }
+    catch (e) { return reject(String(e && e.message || e)); }
+    if (!r || r.error) return reject((r && r.error) || "読み取りに失敗しました");
+    if (!r.live) return reject("ライブの記録が入っていません");
+    try { R.live.matchOf(r.live); }               // 差し替える前に、世界を作れることを確かめる
+    catch (e) { return reject("記録から試合を作れません: " + (e && e.message)); }
     liveState.session = r.live;
     liveState.team = null;
     liveRebuild(); liveRenderBar();
@@ -2013,10 +2245,10 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     // 出す条件: 最後のピリオドの終端に達していて、同点で、まだ断られていない
     const show = end.atEnd && end.tied && liveState.endChoice !== "no" && !pkState.mode;
     box.style.display = show ? "" : "none";
-    if (!show) { box.innerHTML = ""; return; }
+    if (!show) { box.replaceChildren(); return; }
     if (box.dataset.k === (hasExtra ? "pk" : "ex")) return;   // 同じ状態なら描き直さない
     box.dataset.k = hasExtra ? "pk" : "ex";
-    box.innerHTML = "";
+    box.replaceChildren();
     const label = document.createElement("span");
     label.className = "eyebrow";
     const nm = Object.keys(end.score).map((k) => `${m.teams[k]?.name ?? k} ${end.score[k]}`).join(" - ");
@@ -2064,7 +2296,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const running = R.live.isRunning(liveState.session);
     bar.classList.toggle("running", running);
     $("#liveStart").textContent = running ? "❚❚ 一時停止" : "▶ 開始";
-    $("#liveState").textContent = running ? "進行中" : "停止中";
+    // 断った自動保存の扱いを選ぶまでは、停止中であることを常に出す（SEC-01）
+    $("#liveState").textContent = holds.live ? "停止中（保存データの扱いを選ぶまで入力できません）" : running ? "進行中" : "停止中";
     $("#liveResume").style.display = (!running && liveHasSaved()) ? "" : "none";
       // #203: 試合が終わって同点なら、延長するか／PK 戦へ進むかをその場で選ばせる。
     // 一度断られたら聞き直さない（liveState.endChoice に覚える）。
@@ -2090,7 +2323,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const tg = $("#liveTeams");
     const teamsKey = teamOrder().join("|") + "|" + App.match.meta.id;
     if (tg.dataset.built !== teamsKey) {
-      tg.innerHTML = "";
+      tg.replaceChildren();
       for (const k of teamOrder()) {
         const b = document.createElement("button");
         b.className = "btn" + (liveState.team === k ? " on" : "");
@@ -2112,6 +2345,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       }
       eg.dataset.built = "1";
     }
+    applyHolds();   // 作り直したボタンにも「選ぶまで押せない」を反映する
   };
 
   // 交代は「誰と誰か」が要るので、番号を押して選ぶ 2 段の入力にする。
@@ -2125,7 +2359,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const bench = App.match.teams[team].squad.map((p) => p.no).filter((n) => !on.includes(n)).sort((a, b) => a - b);
     let out = null;
     const draw = () => {
-      wrap.innerHTML = "";
+      wrap.replaceChildren();
       const row = (title, nums, fn, sel) => {
         const h = document.createElement("div"); h.className = "hint"; h.textContent = title; wrap.appendChild(h);
         const g = document.createElement("div"); g.className = "live-nums";
@@ -2140,13 +2374,13 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       row("退く選手（out）", on, (n) => { out = n; draw(); }, out);
       if (out != null) row("入る選手（in）", bench, (n) => {
         liveState.session = R.live.withSub(liveState.session, { t, team, out, in: n });
-        wrap.style.display = "none"; wrap.innerHTML = "";
+        wrap.style.display = "none"; wrap.replaceChildren();
         liveRebuild(); liveSave(); liveRenderBar();
         liveLog(`${App.match.teams[team].name} #${out} → #${n} の交代（${E.clockAt(App.match, t).disp}）を記録`);
       }, null);
       const cancel = document.createElement("button");
       cancel.className = "btn"; cancel.textContent = "やめる";
-      cancel.onclick = () => { wrap.style.display = "none"; wrap.innerHTML = ""; };
+      cancel.onclick = () => { wrap.style.display = "none"; wrap.replaceChildren(); };
       wrap.appendChild(cancel);
     };
     wrap.style.display = "";
@@ -2174,6 +2408,17 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     liveState.team = null;
     liveRebuild();
     liveRenderBar();
+    // 前回の自動保存が読めない形なら、開始の前に選択を出す（開始すると自動保存が黙って上書きするため・SEC-01）
+    let saved = null;
+    try { saved = localStorage.getItem(LIVE_LS); } catch { /* 読めない端末 */ }
+    // 選ばずに終了して入り直したときは、理由を出し直して選択へ戻す（止めたまま黙らない）
+    if (holds.live) {
+      liveLog("⚠ " + holds.live.why + "。「元のデータを書き出す」か「破棄して続ける」を選んでください");
+      const first = $("#liveHold button"); if (first) first.focus();
+      return;
+    }
+    const bad = saved ? liveSavedShape(saved).why : null;
+    if (bad) { liveHoldSaved(saved, bad); return; }
     liveLog(liveHasSaved()
       ? "チームを選んで開始してください（前回の続きは「続きから」で戻せます）"
       : "チームを選び、開始を押してから、起きたことをタップしてください");
@@ -2206,9 +2451,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const keys = pkTeamKeys();
     const st = R.live.pkStanding(liveState.session, keys);
     const kick = m.teams[st.team], gkTeam = m.teams[keys.find((k) => k !== st.team)];
-    const opt = (sq) => sq.map((p) => `<option value="${p.no}">${p.no} ${p.ja ?? ""}</option>`).join("");
-    $("#pkKicker").innerHTML = opt(kick.squad);
-    $("#pkGk").innerHTML = opt(gkTeam.squad);
+    const opt = (sq) => markup`${sq.map((p) => markup`<option value="${p.no}">${p.no} ${p.ja ?? ""}</option>`)}`;
+    putMarkup($("#pkKicker"), opt(kick.squad), "pkkicker");
+    putMarkup($("#pkGk"), opt(gkTeam.squad), "pkgk");
     // GK は既定で背番号 1（居なければ先頭）
     const gk1 = gkTeam.squad.find((p) => p.no === 1);
     if (gk1) $("#pkGk").value = String(gk1.no);
@@ -2292,13 +2537,13 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     if (g.dataset.built) return;
     const label = ["左下", "中下", "右下", "左中", "中央", "右中", "左上", "中上", "右上"];
     // 上段が画面の上に来るように、行を上から並べる（セル番号は 0=低左）
-    let html = "";
+    const cells = [];
     for (let r = R.live.PK_ROWS - 1; r >= 0; r--)
       for (let c = 0; c < R.live.PK_COLS; c++) {
         const i = r * R.live.PK_COLS + c;
-        html += `<button class="cell" data-cell="${i}" aria-label="コース ${label[i]}">${label[i]}<span class="cnt">—</span></button>`;
+        cells.push(markup`<button class="cell" data-cell="${i}" aria-label="コース ${label[i]}">${label[i]}<span class="cnt">—</span></button>`);
       }
-    g.innerHTML = html;
+    putMarkup(g, markup`${cells}`, "pkgrid");
     g.dataset.built = "1";
     for (const el of document.querySelectorAll("#pkGrid .cell")) el.onclick = () => {
       pkState.cell = +el.dataset.cell;
@@ -2337,21 +2582,51 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
 
   // #199: 蓄積の読み書き。端末内のみ・外部送信なし（§6）。
   const PK_LS = "rpdx.shootouts.v1";
-  const pkStoreRead = () => {
-    try { const v = JSON.parse(localStorage.getItem(PK_LS) || "[]"); return Array.isArray(v) ? v : []; }
-    catch { return []; }
+  // 蓄積は SCN.pkStoreView / pkStoreAppend だけで読み書きする（SEC-01）。合わない記録は表示からだけ除いて
+  // 件数を知らせ、足すときは加工していない元の配列へ足して書き戻す（除いた記録も 1 バイトも変えない）。
+  let pkOverwriteOk = null;   // 配列でない保存を書き出したあと、置き換えてよいと選ばれた「元の文字列」
+  const pkStoreRaw = () => { try { return localStorage.getItem(PK_LS); } catch { return null; } };
+  const pkStoreLoad = () => {
+    const raw = pkStoreRaw();
+    if (raw == null) return { raw, entries: [], rejected: 0, broken: null };
+    const v = SCN.pkStoreView(raw) || {};
+    const rejected = Array.isArray(v.rejected) ? v.rejected.length : (Number(v.rejected) || 0);
+    const broken = v.parseError ? "JSON として読めません" : v.notArray ? "記録の一覧（配列）ではありません" : null;
+    return { raw, entries: Array.isArray(v.entries) ? v.entries : [], rejected, broken };
   };
-  const pkStoreWrite = (arr) => {
-    try { localStorage.setItem(PK_LS, JSON.stringify(arr)); } catch { liveLog("⚠ 端末に保存できませんでした"); }
+  // 壊れた・将来の形式の保存は、選ぶまで「記録に残す」を止める（#pkHist の上に出す）。止めたら true
+  const pkHoldIfBroken = (st) => {
+    if (!st.broken || st.raw === pkOverwriteOk) return false;
+    if (!holds.pk) showHold("pk", $("#pkHold"), {
+      why: "端末の PK の記録を読み込めませんでした（" + st.broken + "）",
+      note: "選ぶまで「記録に残す」は押せません",
+      raw: st.raw, file: "rpdx-shootouts-saved.json",
+      discard: () => localStorage.removeItem(PK_LS),
+      onRelease: (how) => {
+        if (how === "export") pkOverwriteOk = st.raw;
+        liveLog(how === "export" ? "元の記録を書き出しました。「記録に残す」で新しい記録に置き換わります" : "保存されていた PK の記録を破棄しました");
+        if ($("#pkHist").style.display !== "none") pkRenderHistory();
+        const k = $("#pkKeep"); if (k) k.focus();
+      },
+    });
+    return true;
   };
 
   // 選手ごとの記録。**本数と母数だけ**を出し、順位は付けない（§6）。
   const pkRenderHistory = () => {
     const box = $("#pkHist");
-    const docs = pkStoreRead();
+    const st = pkStoreLoad();
+    if (st.broken) {
+      box.textContent = pkHoldIfBroken(st)
+        ? "端末の PK の記録を読み込めないため、表示できません。"
+        : "保存されていた記録は書き出し済みです。「記録に残す」を押すと新しい記録に置き換わります。";
+      return;
+    }
+    const docs = st.entries;
     const rows = R.live.pkAccumulate(docs);
+    const skipped = st.rejected ? `形の合わない記録 ${st.rejected} 件は表示から除いています（端末の保存はそのまま残しています）。` : "";
     if (!rows.length) {
-      box.textContent = "まだ記録がありません。PK 戦のあと「記録に残す」を押すと、ここに溜まります。";
+      box.textContent = "まだ記録がありません。PK 戦のあと「記録に残す」を押すと、ここに溜まります。" + (skipped ? " " + skipped : "");
       return;
     }
     const label = ["左下", "中下", "右下", "左中", "中央", "右中", "左上", "中上", "右上"];
@@ -2360,9 +2635,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
         .map((x) => `${label[x.i]} ${x.n}本`).join("・");
       return `${e.name}（${e.team}${e.no != null ? " #" + e.no : ""}）— 全 ${e.total} 本 / 決まった ${e.scored} 本 / PK戦 ${e.shootouts} 回${top ? " ／ " + top : ""}`;
     };
-    box.innerHTML = `<div>この端末の記録 ${docs.length} 件から（並びはチーム名→選手名。良し悪しの順ではありません）</div>`
-      + rows.map((e) => `<div>${line(e)}</div>`).join("")
-      + `<div style="margin-top:4px">同じ名前を同じ選手として数えます。名前を変えると別人になります。</div>`;
+    putMarkup(box, markup`<div>この端末の記録 ${docs.length} 件から（並びはチーム名→選手名。良し悪しの順ではありません）</div>${skipped ? markup`<div>${skipped}</div>` : EMPTY}${rows.map((e) => markup`<div>${line(e)}</div>`)}<div style="margin-top:4px">同じ名前を同じ選手として数えます。名前を変えると別人になります。</div>`, "pkhist");
   };
 
   // #190: ゴールマウスへ流す「記録された本数」。割合・確率は作らない（§6）。
@@ -2432,6 +2705,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     // PK 戦のときだけ全画面。試合中の PK は試合を見ながら記録するので分析画面のまま。
     if (pkState.kind === "shootout") pkEnterMode();
     else if (renderer) renderer.setPreset("pk");
+    pkHoldIfBroken(pkStoreLoad());   // 蓄積が読めないなら、押す前に選択を出しておく（SEC-01）
   };
 
   const bindPk = () => {
@@ -2481,11 +2755,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       if (!liveState.session) return;
       const n = (liveState.session.pk || []).length;
       if (!n) { liveLog("書き出す PK 戦の記録がありません"); return; }
-      const json = R.scenlib.serializeShootout(liveState.session, R.live.matchOf(liveState.session));
+      const json = SCN.serializeShootout(liveState.session, R.live.matchOf(liveState.session));
       try {
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-        a.download = "rpdx-shootout.json"; a.click();
+        downloadText(json, "rpdx-shootout.json");
         liveLog(`PK 戦を書き出しました（${n} 本・端末内のみ）`);
       } catch (e) { liveLog("⚠ 書き出し失敗: " + (e && e.message)); }
     };
@@ -2496,7 +2768,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       if (!f) return;
       const rd = new FileReader();
       rd.onload = () => {
-        const r = R.scenlib.parseShootout(rd.result);
+        const r = SCN.parseShootout(rd.result);
         if (r.error) { liveLog("⚠ 読み込み失敗: " + r.error); return; }
         // 記録だけを差し替える（試合・イベント・交代には触らない）
         liveState.session = { ...liveState.session, pk: r.shootout.kicks.map((k) => ({ ...k })),
@@ -2510,14 +2782,20 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     };
     // #199: 蓄積の箱は 1 つ。中身は #198 の PK 戦の文書そのもの（新しい形式は作らない）。
     $("#pkKeep").onclick = () => {
-      if (!liveState.session) return;
+      if (!liveState.session || holds.pk) return;
       const n = (liveState.session.pk || []).length;
       if (!n) { liveLog("残す PK 戦の記録がありません"); return; }
-      const doc = JSON.parse(R.scenlib.serializeShootout(liveState.session, R.live.matchOf(liveState.session)));
-      const all = pkStoreRead();
-      all.push(doc);
-      pkStoreWrite(all);
-      liveLog(`記録に残しました（この端末に ${all.length} 件・送信なし）`);
+      const doc = JSON.parse(SCN.serializeShootout(liveState.session, R.live.matchOf(liveState.session)));
+      const st = pkStoreLoad();
+      if (pkHoldIfBroken(st)) { liveLog("⚠ 端末の PK の記録を読み込めないため、残せません。上の選択をしてください"); return; }
+      // 足すのは加工していない元の文字列へ。壊れた保存は書き出し済みのときだけ新しく始める
+      const next = SCN.pkStoreAppend(st.broken ? "[]" : (st.raw ?? "[]"), doc);
+      if (next == null) { liveLog("⚠ 記録を足せませんでした"); return; }
+      try { localStorage.setItem(PK_LS, next); } catch { liveLog("⚠ 端末に保存できませんでした"); return; }
+      pkOverwriteOk = null;
+      const after = pkStoreLoad();
+      liveLog(`記録に残しました（この端末に ${after.entries.length + after.rejected} 件・送信なし）`);
+      if ($("#pkHist").style.display !== "none") pkRenderHistory();
     };
     $("#pkHistory").onclick = () => {
       const box = $("#pkHist");
@@ -2547,7 +2825,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       const draw = () => {
         const m = R.live.matchOf(liveState.session);
         const cur = { a1: m.time.h1.added, a2: m.time.h2.added };
-        wrap.innerHTML = "";
+        wrap.replaceChildren();
         const h = document.createElement("div"); h.className = "hint";
         h.textContent = `アディショナルタイム（いま 前半+${cur.a1} / 後半+${cur.a2} 分・終端 ${E.clockAt(m, E.playedRange(m).t1).disp}）`;
         wrap.appendChild(h);
@@ -2572,10 +2850,10 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
         const close = document.createElement("button");
         close.className = "btn"; close.textContent = "閉じる";
         close.setAttribute("aria-label", "アディショナルタイムの設定を閉じる");
-        close.onclick = () => { wrap.style.display = "none"; wrap.innerHTML = ""; };
+        close.onclick = () => { wrap.style.display = "none"; wrap.replaceChildren(); };
         wrap.appendChild(close);
       };
-      wrap.style.display = wrap.style.display === "none" || !wrap.innerHTML ? "block" : "none";
+      wrap.style.display = wrap.style.display === "none" || !wrap.hasChildNodes() ? "block" : "none";
       if (wrap.style.display === "block") draw();
     };
 
@@ -2583,7 +2861,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       const wrap = $("#liveSubPick");
       const draw = () => {
         const cur = Math.round(liveTimeNow() / 60);
-        wrap.innerHTML = "";
+        wrap.replaceChildren();
         const h = document.createElement("div"); h.className = "hint";
         h.textContent = `中継の経過時間に合わせる（いま ${cur} 分）`;
         wrap.appendChild(h);
@@ -2611,7 +2889,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
         wrap.appendChild(g);
         const done = document.createElement("button");
         done.className = "btn"; done.textContent = "閉じる";
-        done.onclick = () => { wrap.style.display = "none"; wrap.innerHTML = ""; };
+        done.onclick = () => { wrap.style.display = "none"; wrap.replaceChildren(); };
         wrap.appendChild(done);
       };
       wrap.style.display = ""; draw();
@@ -2621,7 +2899,11 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       if (!liveState.session) return;
       const home = $("#liveHomeName").value.trim(), away = $("#liveAwayName").value.trim();
       if (!home && !away) { liveLog("チーム名を入れてください（片方だけでも大丈夫です）"); return; }
-      liveState.session = R.live.withCfg(liveState.session, liveRenameCfg(liveState.session.cfg, home, away));
+      // 名前を変えた名簿も入口と同じ部品で確かめる（自動保存を読み戻せない名簿を作らない・SEC-01）
+      const cfg = liveRenameCfg(liveState.session.cfg, home, away);
+      const chk = R.inputs.matchCfg(cfg);
+      if (!chk.ok) { liveLog("⚠ この名前は使えません: " + errText(chk.errors)); return; }
+      liveState.session = R.live.withCfg(liveState.session, cfg);
       liveState.team = null;
       liveRebuild(); liveSave(); liveRenderBar();
       liveLog(`${teamOrder().map((k) => App.match.teams[k].name).join(" × ")} で記録します`);
@@ -2681,7 +2963,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     App.lastPsy = null; App.lastPsySel = null; App.hotZone = null;
     App.speedMap.clear(); App.sprintSet.clear();
     App.zoneView = "BOTH";
-    E.clearCaches(); D.clearCaches(); PSY.clearCaches(); PHYS.clearCaches(); curveStore.clear();
+    dropEngineCaches(); curveStore.clear();
     App.tackle = null;
     renderer.setMatch(m);
     App.rosterTab = teamOrder()[1] || teamOrder()[0];
@@ -2751,12 +3033,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   });
   $("#editSave") && ($("#editSave").onclick = () => {
     if (!App.editFrame) return;
-    const json = globalThis.RPDX.scenlib.serializeFrame(App.editFrame);
-    try {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-      a.download = "rpdx-frame.json"; a.click();
-    } catch (e) { console.warn("save failed", e); }
+    const json = SCN.serializeFrame(App.editFrame);
+    try { downloadText(json, "rpdx-frame.json"); } catch (e) { console.warn("save failed", e); }
     $("#curveStatus") && ($("#curveStatus").textContent = "フレーム保存 (" + json.length + "B)");
   });
   // #133: 整列/アンドゥ ツール（遅延アロー＝下方で定義される const を参照するため TDZ を回避）
@@ -2970,7 +3248,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       ensureCurveFor(E.actualScenario(App.match), { includeGK: App.options.includeGK }, () => {});
       if (isSim()) computeOutcome(App.scenario);
     });
-    toast(geom ? "支配核: 幾何のみ（等能力・推定属性に非依存）" : "支配核: pace反映（モデル推定属性）", GOLD);
+    toast(geom ? "支配核: 幾何のみ（等能力・推定属性に非依存）" : "支配核: pace反映（モデル推定属性）", "gold");
   };
   $("#corePace").onclick = () => setCore(false);
   $("#coreGeom").onclick = () => setCore(true);
@@ -3074,7 +3352,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       // 累積支配率（ポゼッション・チェーン）
       const poss = E.possessionStats(App.match, sc, App.t);
       const pa = Math.round((poss[a] || 0.5) * 100);
-      $("#possA").style.width = pa + "%";
+      putStyle($("#possA"), "width", cssNum(pa, "%"), "possa");
       $("#possAv").textContent = pa;
       $("#possBv").textContent = 100 - pa;
       // 現在の保持者（リスタート中は種別を明示）
@@ -3104,9 +3382,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       const dd = App.options.psy ? PSY.decisionAt(App.match, sc, App.t, state) : null;
       if (dd) {
         const p = App.match.teams[dd.team].squad.find(q => q.no === dd.no);
-        $("#psyDD").innerHTML =
-          `保持者の意思決定負荷（推定）: <b style="color:${seriesColor(dd.team, true)}">${Math.round(dd.dd)}</b>` +
-          ` — ${p?.label ?? dd.no} · 開通レーン${dd.options} · 最近接${dd.presserDist.toFixed(1)}m`;
+        putMarkup($("#psyDD"), markup`保持者の意思決定負荷（推定）: <b style="color:${seriesCss(dd.team, true)}">${Math.round(dd.dd)}</b> — ${p?.label ?? dd.no} · 開通レーン${dd.options} · 最近接${dd.presserDist.toFixed(1)}m`, "psydd");
       } else {
         $("#psyDD").textContent = "";
       }
@@ -3115,10 +3391,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       // 保持シーケンス蓄積（#14）
       if (psyReady()) {
         const sq = D.seqAccumAt(App.match, sc, App.t, { includeGK: false });
-        $("#seqInfo").innerHTML = sq
-          ? `保持シーケンス: <b style="color:${seriesColor(sq.team, true)}">${App.match.teams[sq.team].name}</b> ` +
-            `${sq.passes}本目 · <span class="num">${E.clockAt(App.match, sq.t0).disp}</span>開始 · 危険度蓄積 <b class="num">${sq.accum.toFixed(1)}</b> pt·分`
-          : "";
+        putMarkup($("#seqInfo"), sq
+          ? markup`保持シーケンス: <b style="color:${seriesCss(sq.team, true)}">${App.match.teams[sq.team].name}</b> ${sq.passes}本目 · <span class="num">${E.clockAt(App.match, sq.t0).disp}</span>開始 · 危険度蓄積 <b class="num">${sq.accum.toFixed(1)}</b> pt·分`
+          : EMPTY, "seqinfo");
       }
       // 選手速度（8Hzで値を更新・描画は毎フレームの位置に追従）
       App.speedMap.clear(); App.sprintSet.clear();

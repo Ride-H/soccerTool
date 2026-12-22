@@ -17,6 +17,8 @@
   const R = (globalThis.RPDX ??= {});
   const L = (R.live = {});
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  // チームを外から来た記号で引くときは、自分で持っている項目だけを見る（原型の項目を拾わない）
+  const own = (o, k) => (o != null && typeof o === "object" && Object.hasOwn(o, k) ? o[k] : undefined);
 
   // 入力したイベントが過去へさかのぼって効く上限［秒］。これより前の世界は不変。
   L.PRE_ROLL = 60;
@@ -151,7 +153,7 @@
   L.pkStanding = (s, teams) => {
     const [a, b] = teams;
     const score = { [a]: 0, [b]: 0 }, taken = { [a]: 0, [b]: 0 };
-    for (const r of s.pk || []) { taken[r.team] = (taken[r.team] || 0) + 1; if (r.scored) score[r.team]++; }
+    for (const r of s.pk || []) { taken[r.team] = (own(taken, r.team) || 0) + 1; if (r.scored) score[r.team] = own(score, r.team) + 1; }
     const n = (s.pk || []).length;
     const next = n % 2 === 0 ? a : b;                 // 交互（先攻は teams[0]）
     return { n: n + 1, team: next, score, taken };
@@ -169,7 +171,7 @@
     const [a, b] = teams;
     const N = L.PK_REGULAR;
     const score = { [a]: 0, [b]: 0 }, taken = { [a]: 0, [b]: 0 };
-    for (const r of s.pk || []) { taken[r.team]++; if (r.scored) score[r.team]++; }
+    for (const r of s.pk || []) { taken[r.team] = own(taken, r.team) + 1; if (r.scored) score[r.team] = own(score, r.team) + 1; }
     const rest = (t) => Math.max(0, N - taken[t]);
     const base = { score, taken };
     if (taken[a] <= N && taken[b] <= N) {
@@ -200,7 +202,7 @@
 
   // n 本目（1 始まり）にそのチームが蹴る予定の背番号。計画が無ければ null。
   L.pkPlanned = (s, team, n) => {
-    const list = (s.pkOrder || {})[team];
+    const list = own(s.pkOrder, team);
     if (!list || !list.length) return null;
     return list[(n - 1) % list.length] ?? null;
   };
@@ -223,7 +225,7 @@
     for (const d of docs || []) {
       const teams = d.teams || {};
       for (const k of d.kicks || []) {
-        const t = teams[k.team];
+        const t = own(teams, k.team);
         const teamName = t?.name ?? k.team ?? "?";
         const p = (t?.squad || []).find((x) => x.no === k.kicker);
         const name = p?.ja ?? (k.kicker != null ? String(k.kicker) : "?");
@@ -285,7 +287,7 @@
     for (const ev of s.events) {
       const t = clamp(ev.t, 0, END);
       events.push({ ...ev, t });
-      const d = base.dir[ev.team] ? base.dir[ev.team][t < H2 ? "h1" : "h2"] : 1;
+      const d = own(base.dir, ev.team) ? base.dir[ev.team][t < H2 ? "h1" : "h2"] : 1;
       const y = (N.hash2(seed, 601 + gi) * 2 - 1) * 3;
       if (ev.type === "goal") {
         ballAnchors.push({ t: Math.max(0, t - 9), x: d * 22, y: y * 4 });
@@ -332,10 +334,10 @@
     const score = { [kA]: 0, [kB]: 0 };
     // 決まった PK は得点。PK 戦の成否はここに入れない（試合のスコアではない）。
     for (const ev of events)
-      if (score[ev.team] != null && (ev.type === "goal" || (ev.type === "penalty" && ev.scored))) score[ev.team]++;
+      if (own(score, ev.team) != null && (ev.type === "goal" || (ev.type === "penalty" && ev.scored))) score[ev.team]++;
 
     const subsActual = { [kA]: [], [kB]: [] };
-    for (const sb of s.subs) if (subsActual[sb.team]) subsActual[sb.team].push({ t: sb.t, min: minLabel(s, sb.t), out: sb.out, in: sb.in });
+    for (const sb of s.subs) if (own(subsActual, sb.team)) subsActual[sb.team].push({ t: sb.t, min: minLabel(s, sb.t), out: sb.out, in: sb.in });
 
     // 試合 ID は入力内容で変える。各層のキャッシュは meta.id で引くので、
     // 内容が変わったのに ID が同じだと**古い世界が返り続ける**（入力しても何も起きない）。
@@ -452,8 +454,10 @@
     pk: (s.pk || []).map((r) => ({ ...r })),
     ...(s.pkOrder ? { pkOrder: JSON.parse(JSON.stringify(s.pkOrder)) } : {}) });
 
+  // 失敗の返し方は従来どおり null（名簿が無いときと同じ）。理由は RPDX.inputs.live(o) が返す。
   L.fromObj = (o, wallMs) => {
     if (!o || !o.cfg) return null;
+    if (!R.inputs || !R.inputs.live(o).ok) return null;     // SEC-01: 形が合わない記録は戻さない
     const s = { cfg: o.cfg, clock: [], events: (o.events || []).map((e) => ({ ...e })).sort((a, b) => a.t - b.t),
       subs: (o.subs || []).map((x) => ({ ...x })).sort((a, b) => a.t - b.t),
       pk: (o.pk || []).map((r) => ({ ...r })),
