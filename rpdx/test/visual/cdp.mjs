@@ -2,9 +2,13 @@
 // Node 組込み（child_process / 全域 WebSocket・Node 22+）のみで Chrome を起動し
 // 生プロトコルで駆動する。Puppeteer/Playwright 等の外部パッケージは使わない。
 import { spawn, execSync } from "node:child_process";
-import { existsSync, readdirSync, mkdtempSync } from "node:fs";
+import { existsSync, readdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+// #250: 待つ上限。命令の返事と、画面の読み込みの待ちは、同じ値から取る
+export const REPLY_LIMIT_MS = 90000;
+const CONNECT_LIMIT_MS = 30000;
 
 // Chrome バイナリ解決: CHROME_BIN > PATH(linux CI) > mac の headless-shell / Chrome.app
 export const resolveChrome = () => {
@@ -43,6 +47,9 @@ export const launch = async ({ width = 1280, height = 800 } = {}) => {
     "about:blank",
   ];
   const proc = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"] });
+  // 途中で終わる回も、起動に失敗した回も、起こした Chrome を残さない
+  const kill = () => { try { proc.kill("SIGKILL"); } catch { /* 終わっている */ } };
+  process.once("exit", kill);
   const wsUrl = await new Promise((resolve, reject) => {
     let err = "";
     const to = setTimeout(() => reject(new Error("DevTools URL がstderrに出ない:\n" + err)), 30000);
@@ -55,15 +62,30 @@ export const launch = async ({ width = 1280, height = 800 } = {}) => {
   });
 
   const ws = new WebSocket(wsUrl);
-  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("WebSocket接続失敗 " + wsUrl)); });
+  await new Promise((res, rej) => {
+    const to = setTimeout(() => rej(new Error(`ブラウザーに ${CONNECT_LIMIT_MS / 1000} 秒つながらない`)), CONNECT_LIMIT_MS);
+    ws.onopen = () => { clearTimeout(to); res(); };
+    ws.onerror = () => { clearTimeout(to); rej(new Error("WebSocket接続失敗 " + wsUrl)); };
+  });
 
   let nextId = 1;
-  const pending = new Map();           // id -> {resolve, reject}
-  const eventWaiters = [];             // {method, sessionId, pred, resolve, timer}
+  const pending = new Map();           // id -> {resolve, reject, timer}
+  const eventWaiters = [];             // {method, sessionId, pred, resolve, reject, timer}
+  // つながりが切れたら、待っているもの（命令の返事・出来事）を全部、その場で失敗にする。
+  // 切れた印を先に立てるので、失敗を受けた側が次の命令を送っても、待たずに失敗する
+  let cut = null;                      // 切れたあとは、その理由
+  ws.onclose = () => {
+    cut = new Error("ブラウザーとのつながりが切れた");
+    const waits = [...pending.values(), ...eventWaiters];
+    pending.clear();
+    eventWaiters.length = 0;
+    for (const w of waits) { clearTimeout(w.timer); w.reject(cut); }
+  };
   ws.onmessage = (ev) => {
     const msg = JSON.parse(typeof ev.data === "string" ? ev.data : ev.data.toString());
     if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
+      const { resolve, reject, timer } = pending.get(msg.id);
+      clearTimeout(timer);
       pending.delete(msg.id);
       if (msg.error) reject(new Error(`CDP ${msg.error.message} (${msg.error.code})`));
       else resolve(msg.result);
@@ -80,12 +102,17 @@ export const launch = async ({ width = 1280, height = 800 } = {}) => {
   };
 
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    if (cut) { reject(cut); return; }   // 切れたあとの ws.send は、何も言わずに戻る
     const id = nextId++;
-    pending.set(id, { resolve, reject });
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(Object.assign(new Error(`返事が ${REPLY_LIMIT_MS / 1000} 秒来ない: ${method}`), { timedOut: true }));
+    }, REPLY_LIMIT_MS);
+    pending.set(id, { resolve, reject, timer });
     ws.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
   });
   const waitEvent = (method, { sessionId, pred, timeoutMs = 60000 } = {}) => new Promise((resolve, reject) => {
-    const w = { method, sessionId, pred, resolve };
+    const w = { method, sessionId, pred, resolve, reject };
     w.timer = setTimeout(() => {
       const i = eventWaiters.indexOf(w);
       if (i >= 0) eventWaiters.splice(i, 1);
@@ -123,8 +150,10 @@ export const launch = async ({ width = 1280, height = 800 } = {}) => {
       //    （mac/linux 双方で実測）ため使わない。
       //  - 代わりにアプリ側がショットモードで合成クロック（フレーム番号×16.6ms）を使う
       //    （ui.mjs #153）。ドライバは実時間で SHOT_DONE をポーリングするだけでよい。
-      async navigate(url, { timeoutMs = 90000 } = {}) {
+      async navigate(url, { timeoutMs = REPLY_LIMIT_MS } = {}) {
         const loaded = waitEvent("Page.loadEventFired", { sessionId, timeoutMs });
+        // 命令の返事を待つ間に、読み込みの待ちが先に失敗しても、別の道で落ちないように受けておく（理由は命令の失敗のほうで出る）
+        loaded.catch(() => {});
         await send("Page.navigate", { url }, sessionId);
         await loaded;
       },
@@ -148,9 +177,15 @@ export const launch = async ({ width = 1280, height = 800 } = {}) => {
 
   return {
     proc, newPage,
+    // 返す値: 閉じる命令の返事を、上限まで待ったか（すでに落ちていれば false）
     async close() {
-      try { await send("Browser.close"); } catch { /* すでに落ちていれば無視 */ }
-      try { proc.kill("SIGKILL"); } catch { /* 同上 */ }
+      let waited = false;
+      try { await send("Browser.close"); } catch (e) { waited = Boolean(e.timedOut); }
+      kill();
+      // この回に作った一時の設定だけを片付ける。書き終わりを少し待つ。消せなくても、先へ進む
+      await new Promise((r) => setTimeout(r, 200));
+      try { rmSync(profile, { recursive: true, force: true }); } catch { /* 残っても一時フォルダ */ }
+      return waited;
     },
   };
 };

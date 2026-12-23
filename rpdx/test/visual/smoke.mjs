@@ -14,7 +14,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { launch } from "./cdp.mjs";
+import { launch, REPLY_LIMIT_MS } from "./cdp.mjs";
 import { decodePNG, regionStats, diffCount } from "./png.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -42,11 +42,29 @@ const GOLDEN_RATIO = process.platform === "linux" ? 0.025 : 0.05;
 const ROI_TAC = { x0: 430, y0: 240, x1: 850, y1: 620 };   // 俯瞰
 const ROI_BRD = { x0: 380, y0: 300, x1: 900, y1: 600 };   // 既定（放送）カメラ
 
-let failures = 0;
+let failures = 0, judged = 0, last = "";   // 不合格の数・済んだ判定の数・最後の判定の名前
 const check = (name, ok, detail) => {
   console.log(`${ok ? "✔" : "✖"} ${name}${detail ? " — " + detail : ""}`);
+  judged++;
+  last = name;
   if (!ok) failures++;
 };
+
+// #250: 終わり方。最後の行（全チェック合格／N 件失敗）まで進んだ回だけ、その合否を終了コードにする。
+// 外から強く止められた回のほかは、どこで終わっても下の合図を通る。合図の中では値を入れるだけにする
+// （process.exit を呼ぶと、あとに登録した「起こしたブラウザーを止める」がとばされる）
+let finished = false;                      // 最後の行を出したか
+process.on("exit", () => {
+  if (finished) return;
+  console.error(`✖ 視覚スモーク: 最後の行まで進まずに終わった — 合格にしない（済んだ判定 ${judged} 件・うち不合格 ${failures} 件${judged ? `・最後は「${last}」` : ""}）`);
+  process.exitCode = 1;
+});
+// 少しずつ答えが来て終わらない回のための、全体の上限。待つものが無くなった回の終わりは、引き延ばさない（unref）
+const WHOLE_LIMIT_MIN = 10;
+setTimeout(() => {
+  console.error(`✖ 視覚スモーク: 全体の上限（${WHOLE_LIMIT_MIN} 分）を超えた`);
+  process.exit(1);
+}, WHOLE_LIMIT_MIN * 60000).unref();
 
 // 1シナリオ = 新規タブ → （注入）→ 読込 → 実時間ポーリングで45フレーム完了待ち → 検証・撮影
 // （フレーム列自体はアプリの合成クロックで決定論 — ポーリング間隔は結果に影響しない）
@@ -259,9 +277,12 @@ const main = async () => {
       r.err || (missing.length ? `枠外: ${missing.join(",")}` : "全要素が枠内"));
   }
 
-  await browser.close();
+  // 順番: 判定 → ブラウザーを閉じる → 最後の行 → 終了コード
+  const waited = await browser.close();
+  if (waited) console.log(`・ブラウザーを閉じる所で ${REPLY_LIMIT_MS / 1000} 秒返事が無かったので、止めて終えた（判定は全部済んでいる）`);
   console.log(failures === 0 ? "\n視覚スモーク: 全チェック合格" : `\n視覚スモーク: ${failures} 件失敗（out/ に実画像あり）`);
+  finished = true;
   process.exit(failures === 0 ? 0 : 1);
 };
 
-main().catch((e) => { console.error("視覚スモーク実行エラー:", e.message); process.exit(1); });
+main().catch((e) => { console.error("✖ 視覚スモーク実行エラー:", e.message); process.exit(1); });
