@@ -636,6 +636,47 @@ export const REQUIREMENTS = [
       + "取得の適法性は利用者の責任で、本ツールは責任を負わない",
   },
 
+  /* ---------------- 外から来るデータの扱い ---------------- */
+  {
+    id: "SEC-01", area: "security", status: "held",
+    text: "外から来た文字は文字として表示し、処理として動かさない",
+    source: "README#シナリオの JSON 往復（不正 JSON は安全に拒否）",
+    checks: [
+      { kind: "test", file: "markup.test.mjs", name: "文字の位置では 5 つの記号（& < > と 2 種の引用符）をすべて変換する" },
+      { kind: "test", file: "markup.test.mjs", name: "putMarkup は印付きの値だけを書き、ただの文字列や同じ形の物は断る" },
+      { kind: "test", file: "markup.test.mjs", name: "style 属性の中には cssColor / cssNum の値だけを入れられる" },
+      { kind: "test", file: "secscan.test.mjs", name: "HTML という並びは、書き込み口の中の 3 か所だけ" },
+      { kind: "test", file: "secscan.test.mjs", name: "画面へ書く所が一覧（WRITE_SITES）と一致する" },
+      { kind: "test", file: "secscan.test.mjs", name: "外から読む所が一覧（EXTERNAL_READS）と一致し、通る確認が書いてある" },
+      { kind: "test", file: "inputs.test.mjs", name: "アプリが書き出したもの（書く側の関数から作った、省いた形・空の形を含む）を 1 件も断らない" },
+      { kind: "test", file: "inputs.test.mjs", name: "PK の蓄積: 合わない記録は表示からだけ除き、足すときは元の文字列を 1 バイトも変えない" },
+      { kind: "test", file: "markup.test.mjs", name: "書いてよい要素は決まった 14 種だけで、注釈や宣言も書けない" },
+      { kind: "test", file: "markup.test.mjs", name: "固定部分の最後が < なら例外にする" },
+      { kind: "test", file: "secscan.test.mjs", name: "書き込み口と style は、決まった名前と決まった形でだけ使う" },
+      { kind: "test", file: "secscan.test.mjs", name: "外とのやり取りの口は決まった所だけで、数も決まっている" },
+      { kind: "tool", cmd: "rpdx/tools/sec-probe.mjs" },
+      { kind: "test", file: "secprobe-ci.test.mjs" },
+    ],
+    note: "画面へ書くのは RPDX.markup の口だけ（値の位置を見分けて変換し、色と数は決まった形だけ）。"
+      + "形の決まった欄は 5 つの入口で確かめ、合わない文書は理由を示して断る。断った端末内の保存は元のまま書き出せる",
+  },
+  {
+    id: "SEC-02", area: "security", status: "held",
+    text: "読み込んだあとの画面は、外部と通信せず、組み込みのプログラム以外を動かさない",
+    source: "README#シナリオの JSON 往復（外部送信は一切ない）・RESPONSIBLE_ANALYSIS#6",
+    checks: [
+      { kind: "test", file: "csp.test.mjs", name: "埋め込みの script 要素の数と指紋の数が同じで、すべて一致する" },
+      { kind: "test", file: "csp.test.mjs", name: "製品の制限は、指紋の所を除いて決めた全文と 1 字ずつ同じ" },
+      { kind: "test", file: "csp.test.mjs", name: "既定を引き継がない項目と、外へつながる項目を明示している" },
+      { kind: "test", file: "csp.test.mjs", name: "meta は charset の直後にあり、最初の style 要素と script 要素より前" },
+      { kind: "test", file: "secscan.test.mjs", name: "外とのやり取りの口は決まった所だけで、数も決まっている" },
+      { kind: "tool", cmd: "rpdx/tools/sec-probe.mjs" },
+      { kind: "test", file: "secprobe-ci.test.mjs" },
+    ],
+    note: "単一ファイルの <meta> に読み込みの制限（Content Security Policy）を入れる。スクリプトと style 要素は組み立て時の指紋だけを許し、"
+      + "通信・画像・フォント・埋め込みはすべて断る。計算役は blob: だけ",
+  },
+
   /* ---------------- まだ検証手段が無いもの（意図的に可視化） ---------------- */
   {
     id: "UX-01", area: "ux", status: "held", issue: 105,
@@ -654,4 +695,4 @@ export const REQUIREMENTS = [
   },
 ];
 
-export const AREAS = ["engine", "danger", "layers", "data", "render", "ux", "build"];
+export const AREAS = ["engine", "danger", "layers", "data", "render", "ux", "build", "security"];

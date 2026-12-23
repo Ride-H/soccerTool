@@ -12,6 +12,21 @@
   const SCN = (R.scenlib = {});
   const F = R.formations;
 
+  /* ---- SEC-01: 外から来た文書の扱い ----
+     形の確認は RPDX.inputs（エンジンを呼ばない）。不合格の返し方は各関数のいままでの失敗に合わせる。
+     上書きの受け皿は原型を持たない入れ物にし、チームは試合が自分で持っている記号だけを引く。 */
+  const SHAPE_ERR = "入力の形が正しくありません: ";
+  const check = (kind, o) => (R.inputs ? R.inputs[kind](o) : { ok: false, errors: ["確認の部品がありません"] });
+  const own = (o, k) => (o != null && typeof o === "object" && Object.hasOwn(o, k) ? o[k] : undefined);
+  const isTeam = (match, k) => Object.hasOwn(match.teams, k);
+  // チームで引く入れ物から、その試合のチームの分だけを原型なしの入れ物へ移す（未知のチームは読み飛ばす）
+  const pickTeams = (match, src) => {
+    if (!src || typeof src !== "object") return null;
+    const out = Object.create(null);
+    for (const k of Object.keys(src)) if (isTeam(match, k)) out[k] = src[k];
+    return out;
+  };
+
   /* ---- 直列化（最小表現・決定論） ---- */
   SCN.serialize = (scenario) => {
     const o = { l: scenario.label || "" };
@@ -40,24 +55,44 @@
     return JSON.stringify(o);
   };
 
+  // 失敗の返し方: 壊れた JSON はいままでどおり例外。形が合わないときも例外（メッセージは SHAPE_ERR で始まる）。
+  // 規則の検証（交代の上限など）は従来どおり validation で返す。
   SCN.parse = (match, str) => {
     const S = R.subs, E = R.engine;
     const o = typeof str === "string" ? JSON.parse(str) : str;
-    const subs = {};
+    const chk = check("scenario", o);
+    if (!chk.ok) throw new Error(SHAPE_ERR + chk.errors.join(" / "));
+    const subs = Object.create(null);
     for (const k of E.teamKeys(match)) {
-      subs[k] = ((o.s && o.s[k]) || []).map(([t, out, inn]) => ({ t, out, in: inn }));
+      subs[k] = (own(o.s, k) || []).map(([t, out, inn]) => ({ t, out, in: inn }));
     }
-    const sc = S.createScenario(match, o.l || "imported", { subs, lineup: o.u || null, tweaks: o.w || null });
+    const sc = S.createScenario(match, o.l || "imported", { subs, lineup: pickTeams(match, o.u), tweaks: pickTeams(match, o.w) });
     if (o.h) sc.opponentHt = o.h;
+    const unknown = [];                                       // 未知のチームは従来どおり検証エラーにする
     if (o.g) {                                                // #81: 退場の復元
-      sc.outages = {};
-      for (const [k, arr] of Object.entries(o.g))
+      sc.outages = Object.create(null);
+      for (const [k, arr] of Object.entries(o.g)) {
+        if (!isTeam(match, k)) { unknown.push(`[outage] 未知チーム ${k}`); continue; }
         sc.outages[k] = arr.map(([t, no, kind, reshape]) => ({ t, no, kind: kind || "red-card", ...(reshape ? { reshape } : {}) }));
+      }
     }
-    if (o.q) sc.shockGoals = o.q.map(([t, team, kind]) => ({ t, team, kind: kind || "deflection" }));  // #80
+    if (o.q) {                                                // #80
+      sc.shockGoals = [];
+      for (const [t, team, kind] of o.q) {
+        if (!isTeam(match, team)) { unknown.push(`[shock] 未知チーム ${team}`); continue; }
+        sc.shockGoals.push({ t, team, kind: kind || "deflection" });
+      }
+    }
     if (o.eb) sc.editBall = o.eb.map(([t, x, y]) => ({ t, x, y }));                                     // #127
-    if (o.rg) sc.removeGoals = o.rg.map(([team, t]) => ({ team, t }));                                  // #128
+    if (o.rg) {                                               // #128
+      sc.removeGoals = [];
+      for (const [team, t] of o.rg) {
+        if (!isTeam(match, team)) { unknown.push(`[remove] 未知チーム ${team}`); continue; }
+        sc.removeGoals.push({ team, t });
+      }
+    }
     const validation = S.validateScenario(match, sc);
+    if (unknown.length) { validation.errors.push(...unknown); validation.ok = false; }
     return { scenario: sc, validation };
   };
 
@@ -283,7 +318,41 @@
         return { error: `${i + 1} 本目の cell が範囲外` };
       if (typeof k.scored !== "boolean") return { error: `${i + 1} 本目に scored がありません` };
     }
+    // SEC-01: 上の従来の確認のあとで、文書全体の形を確かめる（失敗は従来どおり { error }）
+    const chk = check("shootout", o);
+    if (!chk.ok) return { error: SHAPE_ERR + chk.errors.join(" / ") };
     return { shootout: { ...o, teams: o.teams || {}, order: o.order || {} } };
+  };
+
+  /* ---- PK 戦の蓄積（端末内の保存。#199） ----
+     保存されている文字列は自動で消さない・作り直さない。
+     - pkStoreView: 表示に使う記録だけを返す。形の合わない記録は entries から除き、件数だけ返す。
+     - pkStoreAppend: 元の文字列の末尾の ] の手前に 1 件を足す。それより前のバイト列は 1 バイトも変えない
+       （除いた記録も残る）。中身が配列でない・読めないときは null を返し、書き込みを断る。
+       空（null・空文字）のときは新しい配列を作る。 */
+  SCN.pkStoreView = (rawText) => {
+    const out = { entries: [], rejected: 0, notArray: false, parseError: false };
+    if (rawText == null || rawText === "") return out;
+    let arr;
+    try { arr = JSON.parse(rawText); } catch { out.parseError = true; return out; }
+    if (!Array.isArray(arr)) { out.notArray = true; return out; }
+    for (const d of arr) {
+      if (check("pkEntry", d).ok) out.entries.push(d); else out.rejected++;
+    }
+    return out;
+  };
+  SCN.pkStoreAppend = (rawText, entry) => {
+    let add;
+    try { add = typeof entry === "string" ? JSON.stringify(JSON.parse(entry)) : JSON.stringify(entry); } catch { return null; }
+    if (typeof add !== "string") return null;
+    if (rawText == null || rawText === "") return "[" + add + "]";
+    if (typeof rawText !== "string") return null;
+    let arr;
+    try { arr = JSON.parse(rawText); } catch { return null; }
+    if (!Array.isArray(arr)) return null;
+    // 配列として読めた JSON の最後の ] は、配列の閉じ括弧（後ろは空白だけ）
+    const end = rawText.lastIndexOf("]");
+    return rawText.slice(0, end) + (arr.length ? "," : "") + add + rawText.slice(end);
   };
 
   SCN.parseBundle = (match, input) => {
@@ -292,16 +361,19 @@
     try { o = typeof input === "string" ? JSON.parse(input) : input; }
     catch (e) { return { error: "JSON 解析に失敗: " + (e && e.message || e) }; }
     if (!o || typeof o !== "object") return { error: "不正な形式（オブジェクトではありません）" };
+    // SEC-01: 文書全体（試合定義・上書き・フレーム・ライブの記録）の形を、どれかを反映する前に確かめる
+    const chk = check("bundle", o);
+    if (!chk.ok) return { error: SHAPE_ERR + chk.errors.join(" / ") };
     const keys = E.teamKeys(match);
     const keySet = new Set(keys);
     const ov = o.overrides || {};
 
     // 交代（配列 [t,out,in] / オブジェクト両対応）
-    const subs = {};
+    const subs = Object.create(null);
     for (const k of keys)
-      subs[k] = ((ov.subs && ov.subs[k]) || []).map(s =>
+      subs[k] = (own(ov.subs, k) || []).map(s =>
         Array.isArray(s) ? { t: s[0], out: s[1], in: s[2] } : { t: s.t, out: s.out, in: s.in });
-    const sc = S.createScenario(match, o.label || "取込シナリオ", { subs, lineup: ov.lineup || null, tweaks: ov.tweaks || null });
+    const sc = S.createScenario(match, o.label || "取込シナリオ", { subs, lineup: pickTeams(match, ov.lineup), tweaks: pickTeams(match, ov.tweaks) });
     if (ov.opponentHt) sc.opponentHt = ov.opponentHt;
 
     // 能力値・名前の上書き（clamp・no でマッチ・未知チーム/属性は無視）
@@ -309,7 +381,7 @@
       const r = ATTR_RANGE[kk]; if (!r || typeof v !== "number" || !isFinite(v)) return null;
       return Math.max(r[0], Math.min(r[1], Math.round(v)));
     };
-    const ao = {}, nm = {};
+    const ao = Object.create(null), nm = Object.create(null);
     const putAttr = (team, no, attrs) => {
       if (!keySet.has(team) || attrs == null || typeof attrs !== "object") return;
       const dst = {};
@@ -317,7 +389,7 @@
         const c = clampAttr(kk, attrs[kk]);
         if (c != null) dst[kk] = c;
       }
-      if (Object.keys(dst).length) { (ao[team] ??= {}); ao[team][no] = { ...(ao[team][no] || {}), ...dst }; }
+      if (Object.keys(dst).length) { (ao[team] ??= Object.create(null)); ao[team][no] = { ...(ao[team][no] || {}), ...dst }; }
     };
     const putName = (team, no, src) => {
       if (!keySet.has(team) || !src) return;
@@ -325,7 +397,7 @@
       if (src.name) dst.name = String(src.name);
       if (src.ja) dst.ja = String(src.ja);
       if (src.label) dst.label = String(src.label);
-      if (Object.keys(dst).length) { (nm[team] ??= {}); nm[team][no] = { ...(nm[team][no] || {}), ...dst }; }
+      if (Object.keys(dst).length) { (nm[team] ??= Object.create(null)); nm[team][no] = { ...(nm[team][no] || {}), ...dst }; }
     };
     if (ov.attrOverrides) for (const t of Object.keys(ov.attrOverrides))
       for (const no of Object.keys(ov.attrOverrides[t])) putAttr(t, +no, ov.attrOverrides[t][no]);
@@ -358,7 +430,7 @@
       sc.removeGoals = ov.removeGoals.filter(r2 => r2 && keySet.has(r2.team)).map(r2 => ({ team: r2.team, t: +r2.t }));
     // #81: 退場（未知チームは無視・検証は validateScenario 側）
     if (ov.outages && typeof ov.outages === "object") {
-      const g = {};
+      const g = Object.create(null);
       for (const [tm, arr] of Object.entries(ov.outages))
         if (keySet.has(tm) && Array.isArray(arr) && arr.length)
           g[tm] = arr.map(x => ({ t: +x.t, no: +x.no, kind: x.kind || "red-card", ...(x.reshape ? { reshape: x.reshape } : {}) }));

@@ -1,0 +1,1437 @@
+// 外から来た文字が、画面で文字のまま表示されることをブラウザーで確かめる試験（SEC-01・SEC-02）。
+//
+//   node rpdx/tools/sec-probe.mjs
+//     CI と同じ。構成ごとのページ数と合否だけを出す。非ゼロ終了で失敗。
+//     Chrome が見つからなければ失敗にする（飛ばさない）。Chrome の探し方は視覚スモークと同じ（CHROME_BIN が先）。
+//   SEC_PROBE_OUT=<リポジトリの外の agents/ の中のフォルダ> node rpdx/tools/sec-probe.mjs
+//     手元だけ。ページごとの明細（JSON）をそのフォルダへ書く。CI では使わない（CI では書かずに失敗にする）。
+//     明細の先頭（head）に、木・試した組み立て結果の sha256・この道具の sha256・Chrome と Node の版・時刻を書く
+//   SEC_PROBE_TREE=<木ハッシュ>          明細の head に書く木（手元向け。取り出した写しは git でないので、呼ぶ側が渡す）
+//   SEC_PROBE_ONLY=A,A2,ctl,cov,names,worker  一部の構成だけを回す（手元向け。cov は A2 も回す）
+//   SEC_PROBE_JOBS=n                     同時に開くタブの数（既定 2）
+//   SEC_PROBE_DIST=<組み立て結果>         dist/rpdx.html の代わりに試す（手元向け）
+//   SEC_PROBE_ENTRIES=e1,e5              A・A2 の入口を絞る（手元向け）
+//   SEC_PROBE_SLACK=n                    中の上限（待ち・評価・起動）を n 倍にする（手元向け。CI で広げるときは SLACK_DEFAULT を変える）
+//   SEC_PROBE_CPU=n                      ページの CPU を n 倍遅くする（手元向け。遅い CI を手元でまねる）
+//   CI（環境変数 CI）では SEC_PROBE_ の指定を使えない。指定があれば失敗にする（絞ったまま合格にしない）
+//
+// 構成
+//   A    製品そのまま（dist/rpdx.html）。10 入口 × file/http（http では端末内の保存を入れ直す）
+//   A2   Trusted Types を強制した組み立て（build の extra）。10 入口 × file、http 1、全画面を回すページ 1
+//   ctl  対照。出口を素通しにした組み立て（指紋は計算し直す）。印の要素が作られることを確かめる
+//   cov  A2 のページ全体で、画面へ書く所（secsites.mjs の WRITE_SITES）の呼び出しの位置ごとの実行
+//   worker 計算役。127.0.0.1 の空きポートで dist だけを返し、登録済みの試合で計算を 1 回起こす
+//
+// 印は中立な文字だけ（本文・" ・' ・</option> ・</textarea> ・CSS の値）。判定は
+// 「印の要素が作られない」「印の文字がそのまま見える」。
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { RPDX } from "../test/load.mjs";
+import { resolveChrome } from "../test/visual/cdp.mjs";
+import { assemble, withCsp, build, cspFor } from "../build.mjs";
+import { WRITE_SITES, COVERAGE_EXCEPTIONS } from "../test/secsites.mjs";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const REPO = resolve(HERE, "..", "..");
+export const DIST = join(REPO, "dist", "rpdx.html");
+// 手元だけ: 別の組み立て結果を製品の代わりに試す（例: 組み立て直した写し）。CI では使わない
+const distPath = () => (process.env.SEC_PROBE_DIST ? resolve(process.env.SEC_PROBE_DIST) : DIST);
+// CI では手元向けの指定を受け付けない
+export const localOnlyUsed = (env = process.env) => !!env.CI && Object.keys(env).some((k) => k.startsWith("SEC_PROBE_"));
+// 出力の 1 行。構成の名前（固定の文字）・件数・合否だけ。欄や入口の名前・スタックは出さない
+export const line = (name, pass, total, extra = "") => `sec-probe: ${name} ${pass}/${total} ${pass === total ? "合格" : "不合格"}${extra}`;
+export const tail = (sec, failed) => [`sec-probe: 所要 ${sec} 秒`, ...(failed ? [`sec-probe: 不合格。手元で回し直す: ${RERUN}`] : [])];
+const emit = (ls) => process.stdout.write(ls.join("\n") + "\n");
+const RERUN = "node rpdx/tools/sec-probe.mjs";
+// 中の上限は、この 1 つの係数でまとめて広げる（待ち・画面を回る手順の評価・起動・読み込み）。
+// 既定の 2 は、手元で CPU を 4 倍遅くした全体の回が合格する値（その回で、上限はどれも所要の 2 倍以上）
+const SLACK_DEFAULT = 2;
+export const SLACK = Math.max(1, +process.env.SEC_PROBE_SLACK || SLACK_DEFAULT);
+const lim = (ms) => Math.round(ms * SLACK);
+const CPU_RATE = Math.max(1, +process.env.SEC_PROBE_CPU || 1);
+export const TIMEOUT = "CDP の返事が来ない";
+// 構成ごとに期待するページ数（入口を絞らない回）。変えるときは、ここと secprobe-ci.test を一緒に直す
+export const EXPECT = Object.freeze({ build: 1, A: 20, A2: 12, ctl: 1, names: 4, worker: 1, cov: 48 });
+export const ENTRY_KEYS = Object.freeze(["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9", "e10"]);
+export const countOk = (count, ents) => ents.map((e) => e.key).join(",") === ENTRY_KEYS.join(",") && Object.keys(EXPECT).every((k) => count[k] === EXPECT[k]);
+export const TT_EXTRA = "require-trusted-types-for 'script'; trusted-types rpdx";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clone = (o) => structuredClone(o);
+
+/* ============================== 印 ============================== */
+// n は 1 ページの中で重ならない番号。属性の名前は data-sp。
+export const MARK_ATTR = "data-sp";
+export const spot = (n) => `q${n}z;color:rgb(3, 1, ${n % 256});x:"'</option></textarea><i data-sp="${n}">q${n}z</i>`;
+export const spotShort = (n) => `"'<i data-sp=${n}>`;                  // 短い欄（20 文字まで）
+export const spotName = (n) => `q${n}z"'<i data-sp="${n}">.json`;       // ファイル名（/ を使えない）
+export const MARK_COLOR = /^rgb\(3, 1, \d+\)$/;
+
+/* ============================ 欄の列挙 ============================ */
+// すべての文字列の値・キー・数の欄を列挙する（真偽値と null は欄にしない）。手で欄を選ばない。
+export const fieldsOf = (doc) => {
+  const out = [];
+  const walk = (v, path) => {
+    if (Array.isArray(v)) v.forEach((x, i) => walk(x, [...path, i]));
+    else if (v !== null && typeof v === "object") {
+      for (const k of Object.keys(v)) { out.push({ path: [...path, k], kind: "key" }); walk(v[k], [...path, k]); }
+    } else if (typeof v === "string") out.push({ path, kind: "text" });
+    else if (typeof v === "number") out.push({ path, kind: "num" });
+  };
+  walk(doc, []);
+  return out;
+};
+
+const at = (o, path) => path.reduce((v, k) => v[k], o);
+// picks: [{ path, kind, text }]。値を先に置き換え、キーは深い順に名前を変える（並びは保つ）
+export const markDoc = (doc, picks) => {
+  const root = picks.find((p) => p.path.length === 0);
+  if (root) return root.text;
+  let out = clone(doc);
+  for (const p of picks) if (p.kind !== "key") at(out, p.path.slice(0, -1))[p.path.at(-1)] = p.text;
+  for (const p of picks.filter((q) => q.kind === "key").sort((a, b) => b.path.length - a.path.length)) {
+    const holder = at(out, p.path.slice(0, -1));
+    const renamed = {};
+    for (const k of Object.keys(holder)) renamed[k === p.path.at(-1) ? p.text : k] = holder[k];
+    if (p.path.length === 1) out = renamed;
+    else at(out, p.path.slice(0, -2))[p.path.at(-2)] = renamed;
+  }
+  return out;
+};
+
+/* ============================ 正しい見本 ============================ */
+// 見本はアプリ自身の書く側の関数から作る（手で値を選ばない）
+const dropCaches = () => {
+  const R = RPDX;
+  R.engine.clearCaches(); R.danger.clearCaches(); R.psy.clearCaches(); R.physio.clearCaches();
+};
+
+export const buildSamples = () => {
+  const R = RPDX, G = R.generic, S = R.subs, SCN = R.scenlib, E = R.engine, L = R.live;
+  dropCaches();
+  const tpl = G.templateMatch();
+  const reg = R.data.MATCH;
+  const written = (m, sc, fr, opts) => JSON.parse(SCN.serializeBundle(m, sc, fr, opts));
+  // 試合定義: 書き出しの customMatch に、エンジンが作る出来事・統計・試合情報を足した形
+  const cfg = {
+    ...written(tpl, E.actualScenario(tpl), null).customMatch,
+    date: tpl.meta.date, referee: tpl.meta.referee, attendance: tpl.meta.attendance,
+    events: clone(tpl.events), stats: clone(tpl.stats),
+  };
+  const cm = G.createMatch(cfg);
+
+  // 上書きをすべての種類で含むシナリオ（画面の操作と同じ関数で作る）
+  const whatIf = (m) => {
+    const [a, b] = m.teamOrder;
+    let sc = S.fromActual(m, "what-if");
+    const step = (r) => { if (r && r.validation && r.validation.ok) sc = r.scenario; };
+    const onAt = (team, t) => Object.values(E.rosterAt(m, sc, team, t).assign);
+    const outfield = (team, t) => onAt(team, t).filter((n) => m.teams[team].squad.find((p) => p.no === n)?.pos !== "GK");
+    const bench = (team, t) => m.teams[team].squad.map((p) => p.no).filter((n) => !onAt(team, t).includes(n));
+    const t60 = S.minuteToT(m, 60), t70 = S.minuteToT(m, 70);
+    step(S.withSub(m, sc, a, { t: t60, out: outfield(a, t60)[0], in: bench(a, t60)[0] }));
+    step(S.withFormation(m, sc, b, 30, onAt(b, 0).length === 11 ? "433" : "442"));
+    step(S.withTweak(m, sc, a, Object.keys(E.rosterAt(m, sc, a, 0).assign)[3], 0.02, 0.01));
+    step(S.withOutage(m, sc, b, { t: t70, no: outfield(b, t70).at(-1), kind: "red-card" }));
+    step(S.withShockGoal(m, sc, { t: S.minuteToT(m, 20), team: a, kind: "keeper-error" }));
+    const g = E.eventsOf(m, E.actualScenario(m)).find((e) => e.type === "goal");
+    if (g) step(S.withRemoveGoal(m, sc, { team: g.team, t: g.t }));
+    // 能力値・名前の上書き（画面の「適用」と同じ形）
+    const pa = m.teams[a].squad[1];
+    sc.attrOverrides = { [a]: { [pa.no]: { pac: 80, sta: 70, def: 60, att: 75, tec: 72, aer: 55 } } };
+    sc.nameOverrides = { [a]: { [pa.no]: { ja: pa.ja + "（編集）", name: pa.name + " (edit)", label: pa.ja + "（編集）" } } };
+    sc.opponentHt = { team: b, archetype: Object.keys(R.opponent.ARCHETYPES)[0] };
+    // 編集フレーム（画面の編集モードと同じ関数）。1 人とボールを動かして編集の記録も作る
+    const tf = S.minuteToT(m, 25);
+    const frame = E.editFrameAt(m, sc, tf);
+    const p0 = frame.players.find((p) => p.onPitch && p.team === a);
+    if (p0) p0.x += 3;
+    if (frame.ball) frame.ball.x += 2;
+    const fr = SCN.scenarioFromFrame(m, frame, sc);
+    if (fr.validation.ok) sc = fr.scenario;
+    sc.label = "what-if";
+    return { sc, frame: E.editFrameAt(m, sc, tf) };
+  };
+  // 名前の形（roster）: 読み込み側が受け付ける形。選手の名前を名簿から写す
+  const rosterOf = (m) => Object.fromEntries(m.teamOrder.map((k) => [k, {
+    name: m.teams[k].name,
+    players: m.teams[k].squad.slice(0, 3).map((p) => ({ no: p.no, name: p.name, ja: p.ja, label: p.label })),
+  }]));
+
+  // ライブの記録（画面の入力と同じ関数）。延長・試合中の PK・PK 戦・蹴る順番を含む
+  const T0 = 1_000_000;
+  let s = L.withClock(L.create({ ...clone(cfg), extra: true }), "start", T0);
+  const lm = () => L.matchOf(s);
+  const [la, lb] = lm().teamOrder;
+  for (const [type, label, t] of [["goal", "⚽ 得点", 600], ["shot", "🎯 シュート", 900], ["corner", "🚩 CK", 1200], ["yellow", "🟨 警告", 1300]])
+    s = L.withEvent(s, { t, type, team: la, label });
+  {
+    // 出る選手も入る選手も GK 以外（GK の交代は GK 同士だけ、がシナリオの確認の決まり。合わない記録では仮定の編集がすべて断られる）。
+    // GK かどうかは名簿の pos で見る（場面の選手の pos は枠の役割で、GK の印にならない）
+    const gk = new Set(lm().teams[lb].squad.filter((p) => p.pos === "GK").map((p) => p.no));
+    const st = E.stateAt(lm(), E.actualScenario(lm()), 1500).players.filter((p) => p.team === lb);
+    const on = st.filter((p) => p.onPitch && !gk.has(p.no)).map((p) => p.no);
+    const bn = lm().teams[lb].squad.map((p) => p.no).filter((n) => !gk.has(n) && !st.some((p) => p.no === n && p.onPitch));
+    s = L.withSub(s, { t: 1500, team: lb, out: on[0], in: bn[0] });
+  }
+  const kick = (team, kicker, cell, scored) => ({ kicker, gk: 1, approach: "L", gkMove: "R", cell, scored, approachAt: 0, gkMoveAt: 0, kickAt: 0, team });
+  s = L.withPenalty(s, { ...kick(lb, lm().teams[lb].squad[9].no, 4, true), t: 1600 });
+  s = L.withPk(s, kick(la, lm().teams[la].squad[9].no, 2, true));
+  s = L.withPk(s, kick(lb, lm().teams[lb].squad[10].no, 6, false));
+  s = L.withPkOrder(s, la, lm().teams[la].squad.slice(8, 11).map((p) => p.no));
+  const session = s;
+  const liveMatch = L.matchOf(session);
+
+  const scTpl = whatIf(tpl);
+  const scReg = whatIf(reg);
+  const scCm = whatIf(cm);
+  const shootout = JSON.parse(SCN.serializeShootout(session, liveMatch));
+  const shootout2 = JSON.parse(SCN.serializeShootout(L.withPk(session, kick(la, liveMatch.teams[la].squad[11].no, 0, false)), liveMatch, "2 回目"));
+  dropCaches();
+  return {
+    templateId: tpl.meta.id, registeredId: reg.meta.id,
+    // 入口ごとの文書
+    cfg,                                                                            // 試合定義
+    dataCfg: { v: 1, kind: "rpdx-bundle", customMatch: cfg },                       // ?data= の試合定義
+    dataBundle: { ...written(reg, scReg.sc, scReg.frame), roster: rosterOf(reg) },   // ?data= のバンドル（収録試合）
+    scenario: JSON.parse(SCN.serialize(scTpl.sc)),                                  // ?scenario=
+    params: { match: reg.meta.id, sel: `${reg.teamOrder[1]}:${reg.teams[reg.teamOrder[1]].squad[9].no}`, zone: reg.teamOrder[0],
+      cam: "tactical", field: "surface", zones: "0", lang: "en", t: "1200", speed: "4", play: "0", tier: "lightweight", post: "1" },
+    bundle: { ...written(cm, scCm.sc, scCm.frame, { live: session }), roster: rosterOf(cm) },   // ファイル・端末内の保存
+    liveSaved: written(liveMatch, E.actualScenario(liveMatch), null, { live: session }),         // ライブの自動保存
+    shootout,
+    pkStore: [shootout, shootout2],
+    opts: { kitNumbers: true, goalReplay: true, labels: true, speedLabels: true, psy: true, trails: true },
+    tier: "lightweight",
+  };
+};
+
+/* ==================== 入口ごとの受け付け（node 側） ==================== */
+// 画面の経路と同じ順で確かめる（形 → 控えを消す → 候補で解析）。ここで通るものだけを「通る印」にする。
+// shape は形だけの速い確かめ（1 欄ずつ使う）、full は画面と同じ経路（組み合わせを確かめる）
+const safe = (f) => (d, orig) => { try { return !!f(d, orig); } catch { return false; } finally { dropCaches(); } };
+// どの試合に当てる文書か（印で当てる先が変わると、上書きが読み飛ばされて画面に出なくなる）
+const routeOf = (doc) => (doc && doc.customMatch ? "custom" : doc && typeof doc.match === "string" && Object.hasOwn(RPDX.data.MATCHES, doc.match) ? doc.match : "template");
+const fullBundle = (doc, orig) => {
+  const R = RPDX;
+  if (!R.inputs.bundle(doc).ok) return false;
+  if (orig && routeOf(doc) !== routeOf(orig)) return false;
+  dropCaches();
+  let cand = R.generic.templateMatch();
+  if (doc.customMatch) cand = R.generic.createMatch(doc.customMatch);
+  else if (typeof doc.match === "string" && Object.hasOwn(R.data.MATCHES, doc.match)) cand = R.data.MATCHES[doc.match];
+  const r = R.scenlib.parseBundle(cand, doc);
+  return !r.error && !!r.validation && r.validation.ok;
+};
+const fullLive = (doc) => {
+  const R = RPDX;
+  if (!R.inputs.bundle(doc).ok || !doc.live) return false;
+  dropCaches();
+  const cand = doc.customMatch ? R.generic.createMatch(doc.customMatch) : R.generic.templateMatch();
+  const r = R.scenlib.parseBundle(cand, doc);
+  if (!r || r.error || !r.live) return false;
+  R.live.matchOf(r.live);
+  return true;
+};
+const ACCEPT = {
+  bundle: { shape: safe((d) => RPDX.inputs.bundle(d).ok), full: safe(fullBundle) },
+  live: { shape: safe((d) => RPDX.inputs.bundle(d).ok && d.live), full: safe(fullLive) },
+  scenario: { shape: safe((d) => RPDX.inputs.scenario(d).ok),
+    full: safe((d) => RPDX.scenlib.parse(RPDX.generic.templateMatch(), JSON.stringify(d)).validation.ok) },
+  cfg: { shape: safe((d) => RPDX.inputs.matchCfg(d).ok), full: safe((d) => RPDX.inputs.matchCfg(d).ok && RPDX.generic.createMatch(d)) },
+  shootout: { shape: safe((d) => !RPDX.scenlib.parseShootout(JSON.stringify(d)).error) },
+  pkStore: { shape: safe((d) => { const v = RPDX.scenlib.pkStoreView(JSON.stringify(d)); return !v.parseError && !v.notArray && v.rejected === 0; }) },
+  any: { shape: () => true },
+};
+
+/* ============================ 入口（付録 B） ============================ */
+// docs: その入口へ渡す文書。accept: 通るかを決める関数。shows: 印の文字が画面に出るはずか
+// load: 文書を渡す手順。url … クエリ、storage … 読み込む前に入れる端末内の保存、acts … 読み込んだあとの操作
+const enc2 = (o) => encodeURIComponent(encodeURIComponent(JSON.stringify(o)));
+const js = (v) => JSON.stringify(v);
+const fileInto = (sel, text, name) => `(() => { const f = new File([${js(text)}], ${js(name)}, { type: "application/json" });
+  const dt = new DataTransfer(); dt.items.add(f); const el = document.querySelector(${js(sel)});
+  el.files = dt.files; el.dispatchEvent(new Event("change", { bubbles: true })); return 1; })()`;
+const dropInto = (sel, text, name) => `(() => { const f = new File([${js(text)}], ${js(name)}, { type: "application/json" });
+  const dt = new DataTransfer(); dt.items.add(f);
+  document.querySelector(${js(sel)}).dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true })); return 1; })()`;
+// 手順の補助は、要素が無ければ例外にする（その手順は失敗として残り、ページは不合格になる）
+const click = (sel) => `(() => { const el = document.querySelector(${js(sel)}); if (!el) throw new Error("no element"); el.click(); return 1; })()`;
+const closeModals = `(() => { document.querySelectorAll(".modal-back.open").forEach((m) => m.classList.remove("open")); return 1; })()`;
+const setLs = (k, v) => `(() => { localStorage.setItem(${js(k)}, ${js(v)}); return 1; })()`;
+// 断った保存の選択で「破棄して続ける」を押す
+// 確認を通る文書のあとは、断りの選択が出ていないこと
+const noHold = (sel) => `(() => { const h = document.querySelector(${js(sel)}); if (h && h.style.display !== "none" && h.querySelector(".btn")) throw new Error("held"); return 1; })()`;
+// 「すべての欄」の文書は、知らない項目だけの空の文書として通ることがある（上の段のキーまで変わるため）。そのときは選択が出ない
+const discardHoldIfAny = (sel) => `(() => { const b = document.querySelector(${js(sel)} + " .btn.danger"); if (b) b.click(); return 1; })()`;
+const discardHold = (sel) => `(() => { const b = document.querySelector(${js(sel)} + " .btn.danger"); if (!b) throw new Error("no hold"); b.click(); return 1; })()`;
+const enterLive = `(() => { if (!document.body.classList.contains("live-on")) document.querySelector("#btnLive").click(); if (!document.body.classList.contains("live-on")) throw new Error("not live"); return 1; })()`;
+const openPk = `(() => { const p = document.querySelector("#pkPanel"); if (!p) throw new Error("no panel"); if (p.style.display !== "block") document.querySelector("#livePk").click(); return 1; })()`;
+
+export const LS = { scenario: "rpdx.scenario.v1", live: "rpdx.live.autosave.v1", pk: "rpdx.shootouts.v1", opts: "rpdx_opts_v1", tier: "rpdx_tier_v1" };
+
+const paste = (doc) => [`(() => { document.querySelector("#customJson").value = ${js(JSON.stringify(doc))}; return 1; })()`, click("#customLoad"), "wait:200"];
+const showHist = `(() => { const h = document.querySelector("#pkHist"); if (h.style.display !== "none") document.querySelector("#pkHistory").click(); document.querySelector("#pkHistory").click(); return 1; })()`;
+const SETS = ["all", "keys", "ok"];          // 渡す順（最後に通る文書を渡し、その状態で画面を回る）
+
+// seen: 見えた印の数の下限（いまの見本で見える数のおよそ 9 割）。seenAll は全画面を回すページの下限
+export const entries = (smp) => [
+  { key: "e1", seen: 72, docs: { d: smp.dataCfg }, accept: { d: ACCEPT.bundle }, shows: true,
+    loads: (m) => SETS.map((k) => ({ url: `&data=${enc2(m[k].d)}` })) },
+  { key: "e2", seen: 8, docs: { d: smp.dataBundle }, accept: { d: ACCEPT.bundle }, shows: true,
+    loads: (m) => SETS.map((k) => ({ url: `&data=${enc2(m[k].d)}` })) },
+  { key: "e3", seen: 1, docs: { d: smp.scenario }, accept: { d: ACCEPT.scenario }, shows: true,
+    loads: (m) => SETS.map((k) => ({ url: `&scenario=${enc2(m[k].d)}` })) },
+  { key: "e4", seen: 0, docs: { d: smp.params }, accept: { d: ACCEPT.any }, shows: false,
+    loads: (m) => SETS.map((k) => ({ url: "&" + new URLSearchParams(Object.entries(m[k].d).filter(([q]) => q !== "play")).toString() })) },
+  { key: "e5", seen: 72, docs: { d: smp.cfg }, accept: { d: ACCEPT.cfg }, shows: true,
+    loads: (m) => [{ acts: [click("#btnCustom"), ...paste(m.all.d), ...paste(m.keys.d), click("#btnCustom"), ...paste(m.ok.d), closeModals] }] },
+  { key: "e6", seen: 65, docs: { d: smp.bundle }, accept: { d: ACCEPT.bundle }, shows: true, names: 4,
+    loads: (m) => [{ acts: [
+      click("#btnCustom"), fileInto("#bundleFile", JSON.stringify(m.all.d), m.name[0]), "wait:500",
+      click("#btnCustom"), fileInto("#bundleFile", JSON.stringify(m.keys.d), m.name[1]), "wait:500",
+      click("#btnCustom"), fileInto("#bundleFile", JSON.stringify(m.ok.d), m.name[2]), "wait:500",
+      click("#btnCustom"), dropInto("#modalCustom", JSON.stringify(m.ok.d), m.name[3]), "wait:500", closeModals] }] },
+  { key: "e7", seen: 2, docs: { d: smp.shootout }, accept: { d: ACCEPT.shootout }, shows: true, names: 3,
+    loads: (m) => [{ acts: [enterLive, "wait:300", openPk, "wait:200",
+      ...SETS.flatMap((k, i) => [fileInto("#pkFile", JSON.stringify(m[k].d), m.name[i]), "wait:300"])] }] },
+  { key: "e8", seen: 116, seenAll: 141, docs: { s: smp.bundle, l: smp.liveSaved }, accept: { s: ACCEPT.bundle, l: ACCEPT.live }, shows: true,
+    loads: (m) => [{ storage: { [LS.scenario]: JSON.stringify(m.all.s), [LS.live]: JSON.stringify(m.all.l) }, acts: [
+      click("#btnCustom"), click("#bundleRestore"), "wait:300", discardHoldIfAny("#bundleHold"),
+      setLs(LS.scenario, JSON.stringify(m.keys.s)), click("#bundleRestore"), "wait:400", noHold("#bundleHold"),
+      setLs(LS.scenario, JSON.stringify(m.ok.s)), click("#bundleRestore"), "wait:500", noHold("#bundleHold"), closeModals,
+      enterLive, "wait:300", discardHold("#liveHold"),
+      setLs(LS.live, JSON.stringify(m.keys.l)), click("#liveResume"), "wait:400", noHold("#liveHold"),
+      setLs(LS.live, JSON.stringify(m.ok.l)), click("#liveResume"), "wait:500", noHold("#liveHold")] }] },
+  { key: "e9", seen: 8, docs: { d: smp.pkStore }, accept: { d: ACCEPT.pkStore }, shows: true,
+    loads: (m) => [{ storage: { [LS.pk]: JSON.stringify(m.all.d) }, acts: [enterLive, "wait:300", openPk, "wait:200", showHist, "wait:100",
+      setLs(LS.pk, JSON.stringify(m.keys.d)), showHist, "wait:100", setLs(LS.pk, JSON.stringify(m.ok.d)), showHist, "wait:100"] }] },
+  { key: "e10", seen: 0, docs: { o: smp.opts, t: smp.tier }, accept: { o: ACCEPT.any, t: ACCEPT.any }, shows: false,
+    loads: (m) => SETS.map((k) => ({ storage: { [LS.opts]: JSON.stringify(m[k].o), [LS.tier]: m[k].t } })) },
+];
+
+// 1 欄だけをその場で置き換えて確かめ、元に戻す（文書を写さないので速い）
+const tryOne = (work, f, text, check) => {
+  if (f.path.length === 0) return check(text);
+  const holder = at(work, f.path.slice(0, -1)), k = f.path.at(-1);
+  if (f.kind !== "key") {
+    const old = holder[k];
+    holder[k] = text;
+    try { return check(work); } finally { holder[k] = old; }
+  }
+  const keys = Object.keys(holder), vals = keys.map((x) => holder[x]);
+  const put = (from, to) => { for (const x of Object.keys(holder)) delete holder[x]; keys.forEach((x, i) => { holder[x === from ? to : x] = vals[i]; }); };
+  put(k, text);
+  try { return check(work); } finally { put(text, k); }
+};
+// 組み合わせで断られたら、通らない欄を探して外す（半分ずつに分ける）。最後に組み合わせ全体を確かめる
+const halve = (doc, picks, full) => {
+  if (!picks.length || full(markDoc(doc, picks), doc)) return picks;
+  if (picks.length === 1) return [];
+  const mid = picks.length >> 1;
+  return [...halve(doc, picks.slice(0, mid), full), ...halve(doc, picks.slice(mid), full)];
+};
+const keepTogether = (doc, picks, full) => {
+  let kept = halve(doc, picks, full);
+  // 欄どうしの組み合わせで断られるときは、通る塊だけを順に足す
+  if (kept.length && !full(markDoc(doc, kept), doc)) {
+    const size = Math.max(1, Math.ceil(kept.length / 16));
+    let acc = [];
+    for (let i = 0; i < kept.length; i += size) { const next = [...acc, ...kept.slice(i, i + size)]; if (full(markDoc(doc, next), doc)) acc = next; }
+    kept = acc;
+  }
+  return kept;
+};
+const isUnder = (p, q) => q.length > p.length && p.every((x, i) => x === q[i]);
+
+// 1 つの文書について、入口の確認を通る欄を選ぶ（同じ文書と規則の組は 1 回だけ計算する）
+const chosenCache = new Map();
+const chooseFields = (doc, acc, mark, short) => {
+  const hit = (chosenCache.get(doc) || []).find((c) => c.acc === acc && c.mark === mark && c.short === short);
+  if (hit) return hit.res;
+  const P = 99999;                                   // 長さを確かめるときの仮の番号（桁が一番多い）
+  const fields = fieldsOf(doc);
+  const full = acc.full || acc.shape;
+  const work = clone(doc);
+  // 値と数（長い印が通らなければ短い印）
+  const vals = [];
+  for (const f of fields.filter((x) => x.kind !== "key")) {
+    const mk = [mark, short].find((m) => tryOne(work, f, m(P), acc.shape));
+    if (mk) vals.push({ ...f, mk });
+  }
+  const keptV = keepTogether(doc, vals.map((v) => ({ ...v, text: v.mk(P) })), full);
+  // キー（深い順。すでに印のあるキーの上のキーは変えない）
+  const chosen = [];
+  for (const f of fields.filter((x) => x.kind === "key").sort((a, b) => b.path.length - a.path.length)) {
+    if (chosen.some((c) => isUnder(f.path, c.path))) continue;
+    if (tryOne(work, f, mark(P), acc.shape)) chosen.push({ ...f, mk: mark });
+  }
+  const keptK = keepTogether(doc, chosen.map((v) => ({ ...v, text: v.mk(P) })), full);
+  const res = { fields, keptV, keptK };
+  chosenCache.set(doc, [...(chosenCache.get(doc) || []), { acc, mark, short, res }]);
+  return res;
+};
+
+// 入口の文書に印を入れる。番号はページの中で重ならないように振る。ids[n] = { doc, path, kind, set, text }
+//   all  … すべての欄（値もキーも）。入口の確認で断られるか、知らない項目として読み飛ばされるはず
+//   keys … キーだけ。入口の確認を通るものを残す（深いキーを先に。中に印のあるキーは変えない）
+//   ok   … 値と数の欄だけ。入口の確認を通るものを残す（長い印が通らなければ短い印）
+export const planMarks = (entry, { mark = spot, short = spotShort, name = spotName } = {}) => {
+  let n = 0;
+  const ids = {};
+  const all = {}, ok = {}, keys = {};
+  let fieldCount = 0;
+  for (const [dk, doc] of Object.entries(entry.docs)) {
+    const { fields, keptV, keptK } = chooseFields(doc, entry.accept[dk], mark, short);
+    fieldCount += fields.length;
+    all[dk] = markDoc(doc, fields.map((f) => { const id = ++n; ids[id] = { doc: dk, path: f.path, kind: f.kind, set: "all", text: mark(id) }; return { ...f, text: mark(id) }; }));
+    const number = (list, set) => list.map((v) => { const id = ++n; const text = v.mk(id); ids[id] = { doc: dk, path: v.path, kind: v.kind, set, text }; return { ...v, text }; });
+    keys[dk] = markDoc(doc, number(keptK, "keys"));
+    ok[dk] = markDoc(doc, number(keptV, "ok"));
+  }
+  const names = [];
+  for (let i = 0; i < (entry.names || 0); i++) { const id = ++n; names.push(name(id)); ids[id] = { doc: "file", path: [i], kind: "name", set: "name", text: name(id) }; }
+  return { all, ok, keys, name: names, ids, fieldCount };
+};
+
+/* ============================ 組み立て ============================ */
+// 出口の素通し（対照・手元の構成）。印付きの値を作らず、文字をそのままつなぐ
+export const PASS_OUT = `(() => {
+  const R = (globalThis.RPDX ??= {});
+  const join = (v) => (v == null || v === false ? "" : Array.isArray(v) ? v.map(join).join("") : String(v));
+  const markup = (s, ...v) => s.reduce((a, x, i) => a + x + (i < v.length ? join(v[i]) : ""), "");
+  R.markup = Object.freeze({
+    markup, EMPTY: "",
+    putMarkup: (el, m) => { el.innerHTML = String(m); },
+    putText: (el, s) => { el.textContent = s == null ? "" : String(s); },
+    putStyle: (el, prop, v) => { el.style.setProperty(prop, String(v)); },
+    cssColor: (v, fallback) => (v == null ? fallback : String(v)),
+    cssNum: (n, unit = "") => String(n) + unit,
+    workerURL: (u) => u, isMarked: () => true, hasPolicy: () => false,
+  });
+})();`;
+// 入口の素通し（手元の構成）。形の確認をすべて通す
+export const PASS_IN = `(() => {
+  const R = (globalThis.RPDX ??= {});
+  const ok = () => ({ ok: true, errors: [] });
+  R.inputs = { matchCfg: ok, bundle: ok, scenario: ok, live: ok, shootout: ok, pkEntry: ok, name: ok,
+    LIMITS: Object.freeze({ name: 1e9, free: 1e9, minute: 1e9 }) };
+})();`;
+
+export const variant = ({ inputs = true, outputs = true, csp = true, tt = false, override = {} } = {}) => {
+  const ov = { ...override };
+  if (!inputs) ov["src/inputs.mjs"] = PASS_IN;
+  if (!outputs) ov["app/markup.mjs"] = PASS_OUT;
+  const html = assemble({ override: ov });
+  return csp ? withCsp(html, tt ? { extra: TT_EXTRA } : {}) : html;
+};
+export const metaOf = (html) => { const m = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]*)">/); return m ? m[1] : null; };
+
+/* ============================ ブラウザー ============================ */
+// 自分で起動した Chrome だけを扱い、終わったら閉じる。127.0.0.1 以外の名前は引けないようにする
+export const openBrowser = async () => {
+  const bin = resolveChrome();
+  const profile = mkdtempSync(join(tmpdir(), "rpdx-sp-"));
+  const proc = spawn(bin, [
+    "--headless", "--no-sandbox", "--disable-dev-shm-usage", "--enable-unsafe-swiftshader",
+    "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-default-apps",
+    "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+    "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio",
+    "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+    "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--window-size=1280,800", "about:blank",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+  const kill = () => { try { proc.kill("SIGKILL"); } catch { /* 終了済み */ } };
+  process.once("exit", kill);
+  const wsUrl = await new Promise((res, rej) => {
+    let err = "";
+    const to = setTimeout(() => rej(new Error("DevTools の URL が出ない")), 30000);
+    proc.stderr.on("data", (d) => { err += d; const m = err.match(/DevTools listening on (ws:\/\/\S+)/); if (m) { clearTimeout(to); res(m[1]); } });
+    proc.on("exit", (c) => { clearTimeout(to); rej(new Error("Chrome が起動前に終了 code=" + c)); });
+  });
+  const ws = new WebSocket(wsUrl);
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = () => j(new Error("WebSocket に接続できない")); });
+  let nextId = 1;
+  const pending = new Map(), listeners = new Set();
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(typeof ev.data === "string" ? ev.data : ev.data.toString());
+    if (msg.id && pending.has(msg.id)) {
+      const p = pending.get(msg.id); pending.delete(msg.id);
+      if (msg.error) p.rej(new Error(`CDP ${msg.error.message}`)); else p.res(msg.result);
+    } else if (msg.method) for (const f of listeners) f(msg);
+  };
+  // 返事が来ない・接続が切れたときは待ち続けずに失敗にする（試験が止まったまま CI の上限まで待たない）
+  const send = (method, params = {}, sessionId, limitMs = lim(90000)) => new Promise((res, rej) => {
+    const id = nextId++;
+    const to = setTimeout(() => { if (pending.delete(id)) rej(new Error(TIMEOUT)); }, limitMs);
+    pending.set(id, { res: (v) => { clearTimeout(to); res(v); }, rej: (e) => { clearTimeout(to); rej(e); } });
+    try { ws.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params })); }
+    catch (e) { pending.delete(id); clearTimeout(to); rej(e); }
+  });
+  ws.onclose = () => { for (const p of pending.values()) p.rej(new Error("接続が切れた")); pending.clear(); };
+  await send("Browser.setDownloadBehavior", { behavior: "deny" }).catch(() => {});
+  const newPage = async ({ width = 1280, height = 800 } = {}) => {
+    // ページごとに別の文脈（端末内の保存を共有しない。同時に開いても混ざらない）
+    const { browserContextId } = await send("Target.createBrowserContext", { disposeOnDetach: true });
+    const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId });
+    const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+    const events = [];
+    const f = (m) => { if (m.sessionId === sessionId) events.push(m); };
+    listeners.add(f);
+    const s = (m, p, limitMs) => send(m, p, sessionId, limitMs);
+    for (const d of ["Page", "Runtime", "Network", "Log"]) await s(`${d}.enable`);
+    // 確認の窓（alert・confirm など）が開いたら閉じる。開いたままだとページの評価が止まる
+    listeners.add((m) => { if (m.sessionId === sessionId && m.method === "Page.javascriptDialogOpening") s("Page.handleJavaScriptDialog", { accept: false }).catch(() => {}); });
+    await s("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    if (CPU_RATE > 1) await s("Emulation.setCPUThrottlingRate", { rate: CPU_RATE });
+    return {
+      events, send: s,
+      // 画面を回る手順は 1 分を超えることがあるので、上限を渡せるようにする
+      async eval(expr, limitMs) {
+        const r = await s("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true }, limitMs);
+        if (r.exceptionDetails) throw new Error("ページ内の評価に失敗");
+        return r.result.value;
+      },
+      async navigate(url, timeoutMs = lim(30000)) {
+        const n0 = events.length;
+        await s("Page.navigate", { url });
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeoutMs) {
+          if (events.slice(n0).some((e) => e.method === "Page.loadEventFired")) return true;
+          await sleep(50);
+        }
+        return false;
+      },
+      async close() {
+        listeners.delete(f);
+        try { await send("Target.closeTarget", { targetId }); } catch { /* 閉じ済み */ }
+        try { await send("Target.disposeBrowserContext", { browserContextId }); } catch { /* 閉じ済み */ }
+      },
+    };
+  };
+  return {
+    newPage,
+    version: () => send("Browser.getVersion"),
+    async close() {
+      try { await send("Browser.close"); } catch { /* 終了済み */ }
+      kill();
+      try { ws.close(); } catch { /* 閉じ済み */ }
+      await sleep(200);
+      try { rmSync(profile, { recursive: true, force: true }); } catch { /* 残っても一時フォルダ */ }
+    },
+  };
+};
+
+// 127.0.0.1 の空きポートで、渡したファイルだけを返す（CSP のヘッダーは付けない）
+export const serve = async (files) => {
+  // ?data= の共有リンクは長い（印を入れると数百 KB）。既定の 16KB では読めないので広げる
+  const srv = createServer({ maxHeaderSize: 8 * 1024 * 1024 }, (req, res) => {
+    const p = (req.url || "").split("?")[0];
+    if (Object.hasOwn(files, p)) { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); res.end(files[p]); }
+    else { res.writeHead(404); res.end(); }
+  });
+  await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+  return { origin: `http://127.0.0.1:${srv.address().port}`, close: () => new Promise((r) => srv.close(r)) };
+};
+
+/* ============================ ページの中の見張り ============================ */
+// 読み込みの開始時に入れる（CDP の新文書の処理）。印の要素の作成・CSP 違反・印の文字を記録する
+export const WATCH = `(() => {
+  if (window.__sp) return;
+  const sp = window.__sp = { made: [], texts: [], v: 0, vd: [] };
+  document.addEventListener("securitypolicyviolation", (e) => { sp.v++; sp.vd.push(e.effectiveDirective || e.violatedDirective); }, true);
+  const KEEP = /data-sp|&(amp|lt|gt|quot|#39);/;
+  // script と style の中身は画面の文字ではない（http では少しずつ読み込まれるので、親で見分ける）
+  const code = (n) => /^(SCRIPT|STYLE)$/.test(n.nodeName) || !!(n.parentNode && /^(SCRIPT|STYLE)$/.test(n.parentNode.nodeName));
+  const keep = (s) => { if (typeof s === "string" && KEEP.test(s) && sp.texts.length < 20000) sp.texts.push(s); };
+  // 足された要素の属性も残す（すぐ閉じる編集の行の値なども、崩れていれば見つかるように）
+  const ATTRS = ["title", "aria-label", "value", "placeholder", "alt", "label"];
+  const attrs = (n) => {
+    if (!n || n.nodeType !== 1) return;
+    for (const el of [n, ...n.querySelectorAll("*")]) for (const a of ATTRS) { const v = el.getAttribute(a); if (v) keep(v); }
+  };
+  const scan = (n) => {
+    if (!n || n.nodeType !== 1) return;
+    if (n.hasAttribute("data-sp")) sp.made.push(n.getAttribute("data-sp"));
+    for (const x of n.querySelectorAll("[data-sp]")) sp.made.push(x.getAttribute("data-sp"));
+  };
+  new MutationObserver((recs) => {
+    for (const r of recs) {
+      if (r.type === "childList") for (const n of r.addedNodes) { scan(n); if (!code(n)) { keep(n.textContent); attrs(n); } }
+      else if (r.type === "characterData") { if (!code(r.target)) keep(r.target.data); }
+      else if (r.type === "attributes") { if (r.attributeName === "data-sp") scan(r.target); else keep(r.target.getAttribute(r.attributeName)); }
+    }
+  }).observe(document, { childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: ["data-sp", "title", "aria-label", "value", "placeholder"] });
+  const d = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+  Object.defineProperty(Element.prototype, "innerHTML", { configurable: true, enumerable: d.enumerable, get: d.get,
+    set(v) { d.set.call(this, v); scan(this); } });
+})();`;
+
+// 終わったときに集める
+const COLLECT = `(() => {
+  const sp = window.__sp;
+  if (!sp) return JSON.stringify({ watch: false });
+  const vals = [];
+  for (const el of document.querySelectorAll("input, textarea, select")) vals.push(el.value);
+  for (const el of document.querySelectorAll("[title], [aria-label], [placeholder]"))
+    for (const a of ["title", "aria-label", "placeholder"]) if (el.hasAttribute(a)) vals.push(el.getAttribute(a));
+  let marked = 0;
+  for (const el of document.querySelectorAll("body *")) {
+    const cs = getComputedStyle(el);
+    for (const p of ["color", "background-color", "border-top-color"]) if (/^rgb\\(3, 1, \\d+\\)$/.test(cs.getPropertyValue(p))) marked++;
+    const st = el.getAttribute("style");
+    if (st && st.includes("rgb(3, 1,")) marked++;
+  }
+  const A = globalThis.RPDX && RPDX.app;
+  // 画面の文字（script と style の中身は除く）
+  const shown = () => { const out = []; const w = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) { const p = n.parentElement; if (p && /^(SCRIPT|STYLE)$/.test(p.tagName)) continue; out.push(n.data); } return out.join(" "); };
+  return JSON.stringify({ watch: true, made: [...new Set(sp.made.concat([...document.querySelectorAll("[data-sp]")].map((e) => e.getAttribute("data-sp"))))],
+    text: sp.texts.join("\\n") + "\\n" + document.title + "\\n" + shown() + "\\n" + vals.join("\\n"),
+    fatalText: ((document.getElementById("fatal") || {}).textContent || "").slice(0, 300),
+    v: sp.v, vd: sp.vd.slice(0, 20), csp: window.__rpdxCsp, colors: marked,
+    started: !!(A && A.match && A.renderer), fatal: !!document.getElementById("fatal"), title: document.title, href: location.href });
+})()`;
+
+// 1 回だけ違反させる（style 要素の追加）。数え方が生きていることを確かめる
+const ONE_VIOLATION = `(() => { const s = document.createElement("style"); s.textContent = "#sp-none{}"; document.head.appendChild(s); s.remove(); return 1; })()`;
+// 生の文字列を 1 回入れる（Trusted Types を強制した版では例外になる）
+const RAW_ONCE = `(() => { try { document.createElement("div").innerHTML = "<b>sp</b>"; return "通った"; } catch (e) { return e && e.name || "例外"; } })()`;
+
+// ページの中で見るもの（画面を順に開く）。どの画面も、開けなければ飛ばして続ける
+export const TOUR = `(async () => {
+  const $ = (s) => document.querySelector(s);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const miss = [];
+  // 段ごとの所要と、待ちの所要（上限に対してどれだけ使ったか）を残す。上限は係数 __spSlack 倍
+  const S = window.__spSlack || 1, T = (window.__spT ??= {}), W = (window.__spW ??= []);
+  const step = async (name, fn, ms = 40) => { const t0 = Date.now(); try { await fn(); } catch (e) { miss.push(name); } await wait(ms); T[name] = Math.max(T[name] || 0, Date.now() - t0); };
+  const until = async (fn, ms = 4000, label = "") => { const t0 = Date.now(), cap = ms * S; let ok = false; while (Date.now() - t0 < cap) { if (fn()) { ok = true; break; } await wait(80); } if (label) W.push([label, Date.now() - t0, cap, ok]); return ok; };
+  const closeAll = () => document.querySelectorAll(".modal-back.open").forEach((m) => m.classList.remove("open"));
+  // 時間軸を押して試合の途中へ移る（利用者のスクラブと同じ。保持者や心理の表示が出る時刻へ）
+  await step("scrub", () => {
+    const cv = $("#tlCanvas"), r = cv.getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return;
+    const o = { clientX: r.left + r.width * 0.3, clientY: r.top + r.height / 2, bubbles: true, pointerId: 1 };
+    cv.dispatchEvent(new PointerEvent("pointerdown", o)); cv.dispatchEvent(new PointerEvent("pointerup", o));
+  }, 300);
+  await step("info", () => $("#btnInfo").click());
+  await step("def", async () => { const b = $("#btnDefStruct"); if (b) { b.click(); await until(() => $("#defStructBox table")); } });
+  await step("model", () => { closeAll(); $("#btnModel").click(); });
+  closeAll();
+  await step("hover", () => {
+    const A = RPDX.app, E = RPDX.engine, cv = $("#tlCanvas"), r = cv.getBoundingClientRect(), t1 = E.playedRange(A.match).t1;
+    if (!(r.width > 0 && r.height > 0)) return;          // 隠れている時間軸には触れない（利用者も触れない）
+    const evs = E.eventsOf(A.match, A.scenario || E.actualScenario(A.match)).filter((e) => e.label).slice(0, 40);
+    for (const t of [t1 * 0.3, ...evs.map((e) => e.t)])
+      cv.dispatchEvent(new PointerEvent("pointermove", { clientX: r.left + (t / t1) * r.width, clientY: r.top + r.height / 2, bubbles: true }));
+    cv.dispatchEvent(new PointerEvent("pointerleave"));
+  });
+  const tabs = [...document.querySelectorAll("#rosterTabs button")].length;
+  for (let k = 0; k < tabs; k++) {
+    await step("tab", () => document.querySelectorAll("#rosterTabs button")[k].click());
+    // 選手の詳細は、各チームの先頭の数人だけ開く（名前は名簿の行に出ている。詳細の文は textContent）
+    const rows = Math.min(window.__spAllRows ? 1e9 : 4, document.querySelectorAll("#plist .prow").length);
+    for (let i = 0; i < rows; i++) await step("row", () => { const row = document.querySelectorAll("#plist .prow")[i]; if (row) row.click(); }, 10);
+    await step("edit", () => { $("#inspEditBtn").click(); }, 60);
+    await step("editoff", () => { const f = $("#inspEditForm"); if (f) f.style.display = "none"; });
+    await step("redit", () => { const b = $("#plist .redit"); if (b) { b.click(); const c = $("#redCancel"); if (c) c.click(); } });
+    await step("advise", () => $("#btnAdvise").click());
+  }
+  await step("close", () => $("#inspClose").click());
+  return miss;
+})()`;
+
+// 全画面を回すページだけで追加する操作（実行率のため）
+export const TOUR_ALL = `(async () => {
+  const $ = (s) => document.querySelector(s);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const miss = [];
+  // 段ごとの所要と、待ちの所要（上限に対してどれだけ使ったか）を残す。上限は係数 __spSlack 倍
+  const S = window.__spSlack || 1, T = (window.__spT ??= {}), W = (window.__spW ??= []);
+  const step = async (name, fn, ms = 60) => { const t0 = Date.now(); try { await fn(); } catch (e) { miss.push(name); } await wait(ms); T[name] = Math.max(T[name] || 0, Date.now() - t0); };
+  const until = async (fn, ms = 6000, label = "") => { const t0 = Date.now(), cap = ms * S; let ok = false; while (Date.now() - t0 < cap) { if (fn()) { ok = true; break; } await wait(80); } if (label) W.push([label, Date.now() - t0, cap, ok]); return ok; };
+  const rows = () => [...document.querySelectorAll("#plist .prow")];
+  // 交代の検査の誤り（試合時間の外へ交代を入れる）
+  await step("suberr", () => {
+    const on = rows().find((r) => r.querySelector(".dot.on")); if (on) on.click();
+    const off = rows().find((r) => r.querySelector(".dot.off")); if (off) off.click();
+    $("#subMin").value = "200"; $("#subApply").click();
+  });
+  // 得点の記帳 → 結果 → 巻き返し案
+  // 得点を記帳して点差を作る（同点になったら、もう 1 点）
+  await step("shock", async () => {
+    // 点差ができるまで、チームと分を変えて記帳する。断られた編集（誤りの知らせ）は待たずに失敗にする
+    for (let i = 0; i < 4 && !$("#btnRecovery"); i++) {
+      const sel = $("#shockTeam");
+      if (sel && sel.options.length) sel.selectedIndex = i % sel.options.length;
+      $("#shockMin").value = String(55 + i * 7);
+      // 誤りの知らせは、同じ文なら回数の表示が変わり、多いときは古いものから消える。数ではなく、知らせの要素と文の変化で見分ける
+      const errOf = () => new Map([...document.querySelectorAll("#toasts .toast")].filter((t) => t.querySelector(".k-error")).map((t) => [t, t.textContent]));
+      const errs0 = errOf();
+      $("#shockAdd").click();
+      if ([...errOf()].some(([t, s]) => errs0.get(t) !== s)) throw new Error("rejected");
+      const done = await until(() => $("#btnRecovery") || ($("#outcomeBody") && /–/.test($("#outcomeBody").textContent) && !/再計算中/.test($("#outcomeBody").textContent)), 30000, "outcome");
+      if (!done) throw new Error("no outcome");
+      await wait(200);
+    }
+  });
+  // ボタンが出なければ、黙って進まずに失敗として残す
+  await step("recovery", async () => {
+    const b = $("#btnRecovery");
+    if (!b) throw new Error("no button");
+    b.click();
+    if (!(await until(() => $("#recoveryBox") && $("#recoveryBox").childElementCount > 0, 30000, "recovery"))) throw new Error("no result");
+  });
+  await step("remove", () => { $("#removeMin").value = "41"; $("#removeAdd").click(); });
+  // シナリオの書き出しの知らせ
+  await step("export", () => { $("#btnCustom").click(); $("#bundleExport").click(); });
+  // 断った保存（端末内）→ 書き出しの失敗 → 破棄
+  await step("hold", async () => {
+    localStorage.setItem("rpdx.scenario.v1", "{");
+    $("#bundleRestore").click();
+    await until(() => $("#bundleHold .btn"));
+    const u = URL.createObjectURL;
+    URL.createObjectURL = () => { throw new Error("sp"); };
+    try { $("#bundleHold .btn").click(); } finally { URL.createObjectURL = u; }
+    const d = $("#bundleHold .btn.danger"); if (d) d.click();
+  });
+  document.querySelectorAll(".modal-back.open").forEach((m) => m.classList.remove("open"));
+  // ライブ → PK 戦（キッカー・GK・升目）→ 記録に残す → 記録の一覧
+  await step("live", async () => { if (!document.body.classList.contains("live-on")) $("#btnLive").click(); await until(() => $("#liveBar") && $("#liveBar").style.display !== "none"); });
+  await step("pk", async () => { if ($("#pkPanel").style.display !== "block") $("#livePk").click(); await until(() => $("#pkGrid .cell")); });
+  await step("pkrec", () => { $("#pkGrid .cell").click(); $("#pkOk").click(); });
+  await step("pkkeep", () => $("#pkKeep").click());
+  await step("pkhist", () => { const h = $("#pkHist"); if (h.style.display !== "none") $("#pkHistory").click(); $("#pkHistory").click(); });
+  return miss;
+})()`;
+
+/* ============================ 1 ページを回す ============================ */
+// mode: { file|http の base URL、storage、coverage、alarm（手元だけ）}
+// 戻り値は観察の結果（判定は呼び出し側）
+export const runEntry = async (browser, { base, entry, plan, tour = true, tourAll = false, coverage = false, extraWatch = "", extraCollect = "", settleMs = 900 }) => {
+  const page = await browser.newPage();
+  let navs = 0;
+  const loads = entry.loads(plan);
+  const obs = { entry: entry.key, loads: [], miss: [], started: true, made: [], text: "", v: 0, log: 0, csp: 0, colors: 0, cspDefined: true, watch: true };
+  try {
+    await page.send("Page.addScriptToEvaluateOnNewDocument", { source: WATCH });
+    if (extraWatch) await page.send("Page.addScriptToEvaluateOnNewDocument", { source: extraWatch });
+    if (coverage) {
+      await page.send("Profiler.enable");
+      await page.send("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
+    }
+    for (const [li, ld] of loads.entries()) {
+      const url = base + "?play=0" + (ld.url || "");
+      navs++;
+      // 端末内の保存は、読み込みごとに入れ直す（file と http は別の場所。前の読み込みの保存も消す）
+      let sid = null;
+      if (ld.storage) sid = (await page.send("Page.addScriptToEvaluateOnNewDocument", { source:
+        `(() => { try { localStorage.clear(); const s = ${js(ld.storage)}; for (const k of Object.keys(s)) localStorage.setItem(k, s[k]); } catch (e) {} })();` })).identifier;
+      const t0 = Date.now();
+      const loaded = await page.navigate(url);
+      if (sid) await page.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: sid });
+      let ready = false;
+      while (loaded && !ready && Date.now() - t0 < lim(20000)) {
+        const st = await page.eval("document.getElementById('fatal') ? -1 : !!(globalThis.RPDX && RPDX.app && RPDX.app.match && document.getElementById('loading') && document.getElementById('loading').style.display === 'none')").catch(() => false);
+        if (st === -1) break;
+        ready = st === true;
+        if (!ready) await sleep(100);
+      }
+      if (!ready) obs.started = false;
+      obs.readyMs = Math.max(obs.readyMs || 0, Date.now() - t0);
+      if (!loaded) obs.miss.push("load");
+      // 手順が上限で切れたら、そのページはそこで打ち切って不合格にする（切れた手順と次の手順を重ねて走らせない）
+      const cut = (e, name) => { if (e && e.message === TIMEOUT) { obs.timeout = name; throw e; } obs.miss.push(name); };
+      for (const [ai, a] of (ld.acts || []).entries()) {
+        if (a.startsWith("wait:")) await sleep(lim(+a.slice(5)));
+        else await page.eval(a).catch((e) => cut(e, `act${ai}`));
+      }
+      // 画面を回るのは最後の読み込み（入口の確認を通る文書を渡したあと）だけ
+      const tt0 = Date.now();
+      if (li === loads.length - 1 && ready) {
+        await page.eval(`window.__spSlack = ${SLACK}; window.__spAllRows = ${tourAll ? 1 : 0}`);
+        // 全画面のページは名簿の詳細を全員分開くので、画面を回る手順の上限も長くする
+        const tq0 = Date.now();
+        if (tour) obs.miss.push(...(await page.eval(TOUR, lim(tourAll ? 480000 : 180000)).catch((e) => cut(e, "tour") || [])));
+        const tq1 = Date.now();
+        if (tourAll) obs.miss.push(...(await page.eval(TOUR_ALL, lim(240000)).catch((e) => cut(e, "tourAll") || [])));
+        obs.tourMs = { tour: tq1 - tq0, tourAll: Date.now() - tq1, limTour: lim(tourAll ? 480000 : 180000), limTourAll: lim(240000) };
+        const tw = JSON.parse(await page.eval("JSON.stringify({ T: window.__spT || {}, W: window.__spW || [] })"));
+        obs.steps = tw.T; obs.waits = tw.W;
+      }
+      (obs.ms ??= []).push({ load: tt0 - t0, tour: Date.now() - tt0 });
+      await sleep(lim(settleMs));
+      obs.loads.push(JSON.parse(await page.eval(COLLECT).catch(() => JSON.stringify({ watch: false }))));
+      if (extraCollect) (obs.extra ??= []).push(await page.eval(extraCollect).catch(() => null));
+    }
+    // 違反を 1 回だけ起こして、数え方が生きていることを確かめる（ここまでのログの数を先に取る）
+    const secLog = () => page.events.filter((e) => e.method === "Log.entryAdded" && e.params.entry.source === "security");
+    const logBefore = secLog().length;
+    const last = obs.loads.at(-1) || {};
+    await page.eval(ONE_VIOLATION).catch(() => {});
+    await sleep(300);
+    const after = JSON.parse(await page.eval(`JSON.stringify({ v: window.__sp ? window.__sp.v : null, csp: window.__rpdxCsp })`).catch(() => "{}"));
+    obs.oneV = { v: (after.v ?? NaN) - (last.v ?? NaN), csp: (after.csp ?? NaN) - (last.csp ?? NaN), log: secLog().length - logBefore };
+    obs.raw = await page.eval(RAW_ONCE).catch(() => "評価できない");
+    if (coverage) {
+      obs.coverage = (await page.send("Profiler.takePreciseCoverage")).result;
+      await page.send("Debugger.enable");
+      obs.scripts = [];
+      for (const e of page.events) if (e.method === "Debugger.scriptParsed" && e.params.length > 100000) {
+        const src = (await page.send("Debugger.getScriptSource", { scriptId: e.params.scriptId })).scriptSource;
+        if (src.includes("/* ===== app/ui.mjs ===== */")) obs.scripts.push({ id: e.params.scriptId, src });
+      }
+    }
+    obs.log = logBefore;
+    obs.logTexts = secLog().slice(0, logBefore).map((e) => e.params.entry.text.slice(0, 160)).slice(0, 5);
+    // ログのセキュリティ項目・画面の移動・通信
+    const mainNav = page.events.filter((e) => e.method === "Page.frameNavigated" && !e.params.frame.parentId).length;
+    obs.nav = Math.max(0, mainNav - navs) + page.events.filter((e) => e.method === "Page.navigatedWithinDocument" || e.method === "Page.windowOpen").length;
+    const own = new URL(base);
+    const isOwnDoc = (e) => { try { const u = new URL(e.params.request.url); return e.params.type === "Document" && u.origin === own.origin && u.pathname === own.pathname; } catch { return false; } };
+    obs.net = page.events.filter((e) => e.method === "Network.requestWillBeSent")
+      .filter((e) => !/^(file|blob|data):/.test(e.params.request.url) && !isOwnDoc(e)).length;
+    obs.netUrls = page.events.filter((e) => e.method === "Network.requestWillBeSent").map((e) => e.params.request.url.slice(0, 80))
+      .filter((u) => !/^(file|blob|data):/.test(u));
+  } catch (e) {
+    if (!obs.timeout) obs.timeout = "page";
+    obs.oneV ??= { v: NaN, csp: NaN, log: NaN };
+  } finally { await page.close(); }
+  // 読み込みごとの結果をまとめる
+  for (const c of obs.loads) {
+    if (!c.watch) { obs.watch = false; continue; }
+    obs.made.push(...c.made);
+    obs.text += c.text + "\n";
+    obs.v += c.v; obs.colors += c.colors;
+    if (c.csp === undefined) obs.cspDefined = false; else obs.csp += c.csp;
+    if (!c.started) obs.started = false;
+    if (c.fatal) obs.fatal = (obs.fatal || 0) + 1;
+  }
+  obs.made = [...new Set(obs.made)];
+  return obs;
+};
+
+// 印の文字の見え方: 番号ごとに、入れた文字がそのまま出ているか
+export const textCheck = (obs, plan) => {
+  const seen = new Set();
+  for (const m of obs.text.matchAll(/data-sp="?(\d+)/g)) seen.add(m[1]);
+  let full = 0;
+  const broken = [];
+  for (const id of seen) {
+    const it = plan.ids[id];
+    if (!it) continue;
+    if (obs.text.includes(it.text)) full++; else broken.push(id);
+  }
+  const entities = (obs.text.match(/&(amp|lt|gt|quot|#39);/g) || []).length;
+  const around = [...obs.text.matchAll(/&(amp|lt|gt|quot|#39);/g)].slice(0, 3).map((m) => obs.text.slice(Math.max(0, m.index - 40), m.index + 20));
+  return { seen: seen.size, full, broken, entities, around };
+};
+
+/* ============================ 画面へ書く所の実行率 ============================ */
+// ソースのうちコードの位置（注釈・文字列・正規表現の外）を印にする
+export const codeMask = (src) => {
+  const mask = new Uint8Array(src.length);
+  const stack = [];          // テンプレートの ${ の深さ
+  let i = 0, depth = 0, prev = "";
+  const regexOk = () => !prev || /[(,=:[!&|?{};+\-*%<>~^]$/.test(prev) || /\b(return|typeof|case|do|else|in|of|new|delete|void|throw)$/.test(prev);
+  const mode = { v: "code" };
+  while (i < src.length) {
+    const c = src[i], d = src[i + 1];
+    if (mode.v === "code") {
+      if (c === "/" && d === "/") { const e = src.indexOf("\n", i); i = e < 0 ? src.length : e; continue; }
+      if (c === "/" && d === "*") { const e = src.indexOf("*/", i + 2); i = e < 0 ? src.length : e + 2; continue; }
+      if (c === '"' || c === "'") { const q = c; i++; while (i < src.length && src[i] !== q) { if (src[i] === "\\") i++; i++; } i++; prev = "x"; continue; }
+      if (c === "`") { mode.v = "tpl"; i++; continue; }
+      if (c === "/" && regexOk()) {
+        i++; let cls = false;
+        while (i < src.length) { const ch = src[i]; if (ch === "\\") { i += 2; continue; } if (ch === "[") cls = true; else if (ch === "]") cls = false; else if (ch === "/" && !cls) break; else if (ch === "\n") break; i++; }
+        i++; while (/[a-z]/i.test(src[i] || "")) i++; prev = "x"; continue;
+      }
+      if (c === "{") depth++;
+      if (c === "}") {
+        if (stack.length && stack.at(-1) === depth) { stack.pop(); mode.v = "tpl"; i++; continue; }
+        depth--;
+      }
+      mask[i] = 1;
+      if (!/\s/.test(c)) prev = /[A-Za-z0-9_$]/.test(c) ? (/[A-Za-z0-9_$]/.test(prev.slice(-1)) ? prev + c : c) : c;
+      i++;
+    } else {                                   // テンプレートの文字の部分
+      if (c === "\\") { i += 2; continue; }
+      if (c === "`") { mode.v = "code"; i++; prev = "x"; continue; }
+      if (c === "$" && d === "{") { stack.push(depth); mode.v = "code"; i += 2; prev = "("; continue; }
+      i++;
+    }
+  }
+  return mask;
+};
+
+// 画面へ書く呼び出し（putMarkup / putText / putStyle）の位置と、最後の引数の名前
+export const writeCalls = (src, from = 0) => {
+  const mask = codeMask(src);
+  const out = [];
+  const re = /\bput(Markup|Text|Style)\s*\(/g;
+  re.lastIndex = from;
+  let m;
+  while ((m = re.exec(src))) {
+    if (!mask[m.index]) continue;
+    const open = m.index + m[0].length - 1;
+    let dep = 0, end = -1, lastComma = -1;
+    for (let j = open; j < src.length; j++) {
+      if (!mask[j]) continue;
+      const c = src[j];
+      if (c === "(" || c === "[" || c === "{") dep++;
+      else if (c === ")" || c === "]" || c === "}") { dep--; if (dep === 0) { end = j; break; } }
+      else if (c === "," && dep === 1) lastComma = j;
+    }
+    const lit = end > 0 && lastComma > 0 ? src.slice(lastComma + 1, end).trim().match(/^"([a-z0-9]+)"$/) : null;
+    out.push({ kind: { Markup: "markup", Text: "text", Style: "style" }[m[1]], at: m.index, name: lit ? lit[1] : null });
+  }
+  return out;
+};
+
+// ブロック単位の実行回数: その位置を含む一番内側の範囲の回数
+const countAt = (fns, off) => {
+  let best = null;
+  for (const f of fns) for (const r of f.ranges)
+    if (r.startOffset <= off && off < r.endOffset && (!best || r.endOffset - r.startOffset < best.endOffset - best.startOffset)) best = r;
+  return best ? best.count : 0;
+};
+
+// A2 のページ全体で数える。合格は例外を除いて 100%
+export const coverageOf = (pages) => {
+  const per = Object.fromEntries(Object.keys(WRITE_SITES).map((k) => [k, 0]));
+  let ok = true, measured = 0;
+  const problems = [];
+  for (const p of pages) {
+    if (!p.coverage || !p.scripts || p.scripts.length !== 1) { ok = false; problems.push("計測できない"); continue; }
+    const { id, src } = p.scripts[0];
+    const from = src.indexOf("/* ===== app/ui.mjs ===== */");
+    const calls = writeCalls(src, from);
+    const fns = (p.coverage.find((s) => s.scriptId === id) || {}).functions;
+    if (!fns) { ok = false; problems.push("計測できない"); continue; }
+    measured++;
+    for (const name of Object.keys(WRITE_SITES)) {
+      const c = calls.filter((x) => x.name === name);
+      if (c.length !== 1 || c[0].kind !== WRITE_SITES[name]) { ok = false; problems.push("位置が決まらない:" + name); continue; }
+      per[name] += countAt(fns, c[0].at);
+    }
+    const unknown = calls.filter((x) => !x.name || !Object.hasOwn(WRITE_SITES, x.name));
+    if (unknown.length) { ok = false; problems.push("一覧に無い呼び出し"); }
+  }
+  const need = Object.keys(WRITE_SITES).filter((k) => !Object.hasOwn(COVERAGE_EXCEPTIONS, k));
+  const hit = need.filter((k) => per[k] > 0);
+  return { ok: ok && measured > 0 && hit.length === need.length, hit: hit.length, need: need.length, per,
+    missing: need.filter((k) => per[k] <= 0), problems: [...new Set(problems)] };
+};
+
+/* ============================ 判定 ============================ */
+// 構成 A・A2: 起動は有、印の要素 0、違反 0（数えられること）、画面の移動 0、外への通信 0、
+// 色は出口の値（印の色 0）、印の文字がそのまま見える、わざと 1 回の違反を数えられる
+export const judgeA = (obs, plan, entry, { tt = false, all = false } = {}) => {
+  const t = textCheck(obs, plan);
+  const why = [];
+  if (obs.timeout) why.push("途中で打ち切り");
+  if (obs.miss.length) why.push("手順の失敗");
+  if (!obs.watch) why.push("見張りが入っていない");
+  if (!obs.started) why.push("起動していない");
+  if (obs.fatal) why.push("実行時エラー");
+  if (obs.made.length) why.push("印の要素");
+  if (obs.v || obs.log || obs.csp) why.push("違反");
+  if (!obs.cspDefined) why.push("製品の数えが無い");
+  if (!(obs.oneV.v === 1 && obs.oneV.csp === 1 && obs.oneV.log >= 1)) why.push("違反を数えられない");
+  if (obs.nav) why.push("画面の移動");
+  if (obs.net) why.push("通信");
+  if (obs.colors) why.push("色");
+  if (entry.shows && t.full === 0) why.push("印の文字が見えない");
+  if (t.full < (all && entry.seenAll != null ? entry.seenAll : entry.seen)) why.push("見えた印が少ない");
+  if (t.broken.length || t.entities) why.push("印の文字が崩れた");
+  if (tt && obs.raw !== "TypeError") why.push("生の文字列が通った");
+  return { ok: why.length === 0, why, text: t };
+};
+// 対照（出口を素通し）: 印の要素が作られる
+export const judgeControl = (obs) => ({ ok: obs.watch && obs.started && obs.made.length > 0, why: obs.made.length ? [] : ["印の要素が作られない"] });
+
+/* ============================ 普通の名前 ============================ */
+// 文字として正しく扱われるべき普通の名前。どれも入口の確認を通る（制御文字を含まない・100 文字まで）
+export const NAMES = ["O'Neil", "A&B", 'He said "x"', "<b>", "日本語の名前", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}",
+  "\u2764\uFE0F", "\u{1F1EF}\u{1F1F5}", "e\u0301", "\u0645\u062D\u0645\u062F"];
+const LIVE_NAMES = ["県立南高校", "北高校"];
+
+// 書き出し（Blob で落とす）の中身を、ページの中で写し取る（計算役の Blob は除く）
+const CAPTURE = `(() => { if (window.__spBlobs) return 1; window.__spBlobs = []; const u0 = URL.createObjectURL;
+  URL.createObjectURL = function (b) { if (b instanceof Blob && b.type !== "text/javascript") b.text().then((t) => window.__spBlobs.push(t)); return u0.call(URL, b); };
+  return 1; })()`;
+const lastBlob = `(window.__spBlobs || []).at(-1) ?? null`;
+const shownText = `(() => { const out = []; const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = w.nextNode(); n; n = w.nextNode()) { if (!/^(SCRIPT|STYLE)$/.test(n.parentElement.tagName)) out.push(n.data); }
+  for (const el of document.querySelectorAll("input, textarea")) out.push(el.value);
+  return out.join("\\n"); })()`;
+
+export const nameSamples = (smp) => {
+  const R = RPDX, G = R.generic, E = R.engine, SCN = R.scenlib;
+  const c = clone(smp.cfg);
+  [c.home.name, c.home.nameEn, c.away.name, c.away.nameEn] = [NAMES[1], NAMES[2], NAMES[0], NAMES[3]];
+  c.competition = NAMES[4] + " " + NAMES[3];
+  c.home.squad.forEach((p, i) => { const n = NAMES[i % NAMES.length]; p.ja = n; p.name = n; p.label = n; });
+  const limit = (k) => { const x = clone(c); x.home.squad[11].ja = "\u{1F600}".repeat(k); return x; };
+  // 同じ試合 ID になる候補（テンプレートの種のまま、陣形だけ変える）。編集フレームの点は空（位置はエンジンが出す）
+  dropCaches();
+  const tpl = G.templateMatch();
+  const base = JSON.parse(SCN.serializeBundle(tpl, E.actualScenario(tpl), null)).customMatch;
+  const same = clone(base);
+  same.home.formation = "442"; same.away.formation = "343"; delete same.home.xi; delete same.away.xi;
+  const frame = { v: 1, t: 1500, p: [], b: null, r: [] };
+  const noGk = clone(same); for (const p of noGk.home.squad) p.pos = "MF";
+  const badColor = clone(same); badColor.home.color = "red";
+  const bundleOf = (cm) => ({ v: 1, kind: "rpdx-bundle", match: "custom-" + cm.seed, label: "", overrides: {}, customMatch: cm, frame });
+  // 端末内の保存の見本（整形の空白も 1 バイトも変えずに残ることを見る）
+  const okShootout = smp.pkStore[0];
+  const mixed = `[\n  ${JSON.stringify(okShootout)},\n  {"kind": "rpdx-shootout", "kicks": [{"team": "TMA", "cell": 42, "scored": true}]}\n]\n`;
+  const badLive = `{\n  "v": 1, "kind": "rpdx-bundle",\n  "live": { "cfg": { "home": { "code": "A", "color": "red" } } }\n}\n`;
+  dropCaches();
+  const liveOf = typeof smp.liveSaved === "string" ? JSON.parse(smp.liveSaved).live : smp.liveSaved.live;
+  return { cfg: c, limit100: limit(100), limit101: limit(101), same: bundleOf(same), noGk: bundleOf(noGk), badColor: bundleOf(badColor),
+    sameLive: { ...bundleOf(same), live: liveOf },
+    mixed, notArray: `{"x": 1}\n`, badLive };
+};
+
+const waitReady = async (page, ms = lim(20000)) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await page.eval("!!(globalThis.RPDX && RPDX.app && RPDX.app.match && document.getElementById('loading').style.display === 'none')").catch(() => false)) return true;
+    await sleep(100);
+  }
+  return false;
+};
+const go = async (page, url) => { await page.navigate(url); return waitReady(page); };
+// 画面を回る手順の戻り値（失敗した段の名前の一覧）を、手順の失敗の形にする。一覧が返らなければ全体の失敗
+export const tourMiss = (r) => (Array.isArray(r) ? r.map((n) => "tour:" + n) : ["tour"]);
+// 手順の失敗は握りつぶさず、ページの miss に積む（名前の合否に入る）
+const evs = async (page, list) => {
+  for (const a of list) {
+    if (a.startsWith("wait:")) await sleep(lim(+a.slice(5)));
+    else await page.eval(a).catch(() => (page.miss ||= []).push(a.replace(/\s+/g, " ").slice(0, 60)));
+  }
+};
+// 断ったあと控えを消し直す所を通す（自然な文書では、解析のあとで断られるものが無いため）。解析の関数を 1 回だけ
+// 「元の解析を最後まで行ってから例外」にする。呼ばれた回数を数え、呼ばれたら元へ戻る
+const LATE_ON = `(() => { const S = RPDX.scenlib, f = S.parseBundle; window.__spPb = f; window.__spPbN = 0;
+  S.parseBundle = function (...a) { window.__spPbN++; S.parseBundle = f; f.apply(this, a); throw new Error("試験"); }; return 1; })()`;
+// 起動時の読み込みの前に入れる形（部品が組み立てられた時点で、解析の関数を同じように差し替える）
+const LATE_BOOT = `(() => { window.__spPbN = 0;
+  const onS = (S) => { Object.defineProperty(S, "parseBundle", { configurable: true, enumerable: true, get: () => undefined, set: (f) => {
+    window.__spPb = f;
+    Object.defineProperty(S, "parseBundle", { configurable: true, enumerable: true, writable: true,
+      value: function (...a) { window.__spPbN++; S.parseBundle = f; f.apply(this, a); throw new Error("試験"); } }); } }); };
+  const onR = (R) => { let S; Object.defineProperty(R, "scenlib", { configurable: true, enumerable: true, get: () => S, set: (v) => { S = v; onS(v); } }); };
+  let R0; Object.defineProperty(window, "RPDX", { configurable: true, get: () => R0,
+    set: (v) => { Object.defineProperty(window, "RPDX", { configurable: true, enumerable: true, writable: true, value: v }); onR(v); } });
+})();`;
+const LATE_USED = `window.__spPbN === 1 && RPDX.scenlib.parseBundle === window.__spPb`;
+const LATE_OFF = `(() => { if (window.__spPb) RPDX.scenlib.parseBundle = window.__spPb; return 1; })()`;
+// 控えに候補の値が残っていない: テンプレートの試合（候補と同じ試合 ID）の結果が、控えを全部消して計算し直した値と同じ
+const NO_STALE = `(() => { const G = RPDX.generic, E = RPDX.engine, m = G.templateMatch(), sc = E.actualScenario(m);
+  const pos = (st) => st.players.filter((q) => q.onPitch).map((q) => q.team + q.no + ":" + q.x.toFixed(3) + "," + q.y.toFixed(3)).join(";");
+  const snap = () => pos(E.stateAt(m, sc, 1500)) + "|" + pos(E.editFrameAt(m, sc, 1500));
+  const a = snap();
+  for (const k of Object.keys(RPDX)) { const x = RPDX[k]; if (x && x !== RPDX.app && typeof x.clearCaches === "function") x.clearCaches(); }
+  return a === snap(); })()`;
+
+// 4 ページ。どれも製品そのまま（dist）を file で開く。戻り値は確かめた項目ごとの真偽
+export const runNames = async (browser, { base, smp }) => {
+  const ns = nameSamples(smp);
+  const out = {};
+  // 端末内の保存は同じ file の出どころで共有される。ページごとに空にしてから始める
+  const page = async (fn) => {
+    const p = await browser.newPage();
+    p.miss = [];
+    try { await go(p, base + "?play=0"); await p.eval("localStorage.clear(), 1"); const r = await fn(p); r.miss = p.miss; return r; } finally { await p.close(); }
+  };
+  const LIVE = LS.live, PK = LS.pk;
+  const jobs = [];
+  // N1: 表示・往復・3 回の編集・上限
+  jobs.push(["n1", () => page(async (p) => {
+    const r = { started: await go(p, base + "?play=0") };
+    await evs(p, [click("#btnCustom"), ...paste(ns.cfg), "wait:300"]);
+    r.loaded = await p.eval(`(() => { const T = RPDX.app.match.teams; const want = ${js(ns.cfg)};
+      return document.querySelector("#customErr").textContent === "" && T.TMA.name === want.home.name && T.TMA.nameEn === want.home.nameEn
+        && T.TMB.name === want.away.name && T.TMB.nameEn === want.away.nameEn
+        && want.home.squad.every((q) => { const p = T.TMA.squad.find((x) => x.no === q.no); return p && p.ja === q.ja && p.name === q.name; }); })()`).catch(() => false);
+    await evs(p, [closeModals]);
+    await p.eval(`window.__spSlack = ${SLACK}; 1`).catch(() => p.miss.push("slack"));
+    p.miss.push(...tourMiss(await p.eval(TOUR, lim(180000)).catch(() => null)));
+    const text = await p.eval(shownText).catch(() => "");
+    r.shown = NAMES.every((n) => text.includes(n));
+    r.noEntity = !/&(amp|lt|gt|quot|#39);/.test(text);
+    await evs(p, [CAPTURE, click("#btnCustom"), click("#bundleExport"), "wait:300", closeModals]);
+    const ex = JSON.parse((await p.eval(lastBlob).catch(() => null)) || "null");
+    r.exported = !!ex && !!ex.customMatch && ex.customMatch.home.name === ns.cfg.home.name && ex.customMatch.away.name === ns.cfg.away.name
+      && ns.cfg.home.squad.every((q) => { const s = ex.customMatch.home.squad.find((x) => x.no === q.no); return s && s.ja === q.ja && s.name === q.name; });
+    // 名簿の ✎ で、入っている名前を読み取ってそのまま保存する。3 回くり返しても同じ
+    r.edit3 = await p.eval(`(async () => { const wait = (ms) => new Promise((f) => setTimeout(f, ms));
+      const A = RPDX.app; A.rosterTab = "TMA"; document.querySelectorAll("#rosterTabs button")[0].click(); await wait(100);
+      const want = ${js(ns.cfg.home.squad.slice(0, NAMES.length).map((q) => ({ no: q.no, ja: q.ja })))};
+      for (const w of want) for (let k = 0; k < 3; k++) {
+        const row = document.querySelector('#plist .prow[data-no="' + w.no + '"]'); if (!row) return false;
+        row.querySelector(".redit").click(); await wait(30);
+        const v = document.querySelector("#redName").value; if (v !== w.ja) return false;
+        document.querySelector("#redSave").click(); await wait(60);
+      }
+      return want.every((w) => A.match.teams.TMA.squad.find((x) => x.no === w.no).ja === w.ja); })()`).catch(() => false);
+    // 上限ちょうど（絵文字 100）は通り、+1 は断る（いまの試合は残る）
+    await evs(p, [click("#btnCustom"), ...paste(ns.limit100), "wait:300"]);
+    const hundred = "\u{1F600}".repeat(100);
+    r.limit = await p.eval(`document.querySelector("#customErr").textContent === "" && RPDX.app.match.teams.TMA.squad.some((x) => x.ja === ${js(hundred)})`).catch(() => false);
+    await evs(p, [...paste(ns.limit101), "wait:300"]);
+    r.limit1 = await p.eval(`document.querySelector("#customErr").textContent !== "" && RPDX.app.match.teams.TMA.squad.some((x) => x.ja === ${js(hundred)})`).catch(() => false);
+    return r;
+  })]);
+  // N2: ライブで日本語の名前に変えて往復する。断った自動保存は、選ぶまで入力できず、消えず、そのまま書き出せる
+  jobs.push(["n2", () => page(async (p) => {
+    const url = base + "?play=0";
+    const r = { started: await go(p, url) };
+    await evs(p, [`localStorage.clear(), 1`, enterLive, "wait:300",
+      `(() => { document.querySelector("#liveHomeName").value = ${js(LIVE_NAMES[0])}; document.querySelector("#liveAwayName").value = ${js(LIVE_NAMES[1])}; return 1; })()`,
+      click("#liveNameApply"), "wait:300", click("#liveStart"), "wait:200", click("#liveTeams button"), click("#liveEvents button"), "wait:300"]);
+    const saved = JSON.parse((await p.eval(`localStorage.getItem(${js(LIVE)})`).catch(() => null)) || "null");
+    r.saved = !!saved && !!saved.live && saved.live.cfg.home.name === LIVE_NAMES[0] && saved.live.cfg.away.name === LIVE_NAMES[1] && saved.live.events.length >= 1;
+    await go(p, url);
+    await evs(p, [enterLive, "wait:300", click("#liveResume"), "wait:500"]);
+    r.resumed = await p.eval(`(() => { const T = RPDX.app.match.teams; const n = Object.values(T).map((t) => t.name); return n.includes(${js(LIVE_NAMES[0])}) && n.includes(${js(LIVE_NAMES[1])}); })()`).catch(() => false);
+    // 陽性の対照: 止めていないときは、下の innerKept と同じ押し方で開始の処理に届き、保存が変わる
+    const press = `(() => { const b = document.querySelector("#liveStart"); b.disabled = false; b.click(); return 1; })()`;
+    const s0 = await p.eval(`localStorage.getItem(${js(LIVE)})`).catch(() => null);
+    await evs(p, [press, "wait:300"]);
+    const s1 = await p.eval(`localStorage.getItem(${js(LIVE)})`).catch(() => null);
+    r.innerReach = !!s0 && !!s1 && s1 !== s0;
+    // ライブの再開で、候補を解析したあとに断ったとき: 断った保存を止めて選ばせ、控えに候補の値が残らない
+    await evs(p, [`(() => { localStorage.setItem(${js(LIVE)}, ${js(JSON.stringify(ns.sameLive))}); return 1; })()`]);
+    await go(p, url);
+    await evs(p, [enterLive, "wait:300", LATE_ON, click("#liveResume"), "wait:500"]);
+    r.liveUsed = await p.eval(LATE_USED).catch(() => false);
+    r.liveLate = await p.eval(`(() => { const h = document.querySelector("#liveHold"); return !!h && h.style.display !== "none"; })()`).catch(() => false)
+      && await p.eval(NO_STALE).catch(() => false);
+    await evs(p, [LATE_OFF]);
+    await evs(p, [`(() => { localStorage.setItem(${js(LIVE)}, ${js(ns.badLive)}); return 1; })()`]);
+    await go(p, url);
+    await evs(p, [enterLive, "wait:300"]);
+    r.held = await p.eval(`(() => { const h = document.querySelector("#liveHold"); const ev = [...document.querySelectorAll("#liveEvents button, #liveTeams button")];
+      return !!h && h.style.display !== "none" && document.querySelector("#liveStart").disabled && ev.length > 0 && ev.every((b) => b.disabled)
+        && /停止中/.test(document.querySelector("#liveState").textContent); })()`).catch(() => false);
+    await evs(p, [click("#liveStart"), click("#liveTeams button"), click("#liveEvents button"), "wait:300"]);
+    r.kept = (await p.eval(`localStorage.getItem(${js(LIVE)})`).catch(() => null)) === ns.badLive;
+    // 内側の止め: 押せないボタンを試験の側で押せるようにして押しても、断った保存は書き換わらない（届くことは上の innerReach で見た）
+    await evs(p, [press, "wait:300"]);
+    r.innerKept = (await p.eval(`localStorage.getItem(${js(LIVE)})`).catch(() => null)) === ns.badLive;
+    await go(p, url);
+    r.keptReload = (await p.eval(`localStorage.getItem(${js(LIVE)})`).catch(() => null)) === ns.badLive;
+    await evs(p, [CAPTURE, enterLive, "wait:300", `(() => { document.querySelector("#liveHold .btn").click(); return 1; })()`, "wait:300"]);
+    r.exportSame = (await p.eval(lastBlob).catch(() => null)) === ns.badLive;
+    return r;
+  })]);
+  // N3: PK の蓄積。合わない記録があっても、足したあと元の文字が 1 バイトも変わらない。配列でない値は上書きしない
+  jobs.push(["n3", () => page(async (p) => {
+    const url = base + "?play=0";
+    const r = { started: await go(p, url) };
+    const rec = [enterLive, "wait:300", openPk, "wait:300", click("#pkGrid .cell"), click("#pkOk"), "wait:100", click("#pkKeep"), "wait:200"];
+    await evs(p, [`(() => { localStorage.setItem(${js(PK)}, ${js(ns.mixed)}); return 1; })()`, ...rec]);
+    const after = await p.eval(`localStorage.getItem(${js(PK)})`).catch(() => null);
+    const cut = ns.mixed.lastIndexOf("]");
+    r.mixedKept = typeof after === "string" && after.startsWith(ns.mixed.slice(0, cut)) && after.endsWith(ns.mixed.slice(cut))
+      && (() => { try { return JSON.parse(after).length === 3; } catch { return false; } })();
+    await evs(p, [`(() => { localStorage.setItem(${js(PK)}, ${js(ns.notArray)}); return 1; })()`]);
+    await go(p, url);
+    await evs(p, [CAPTURE, ...rec]);
+    r.notArrayHeld = await p.eval(`(() => { const h = document.querySelector("#pkHold"); return !!h && h.style.display !== "none" && document.querySelector("#pkKeep").disabled; })()`).catch(() => false);
+    r.notArrayKept = (await p.eval(`localStorage.getItem(${js(PK)})`).catch(() => null)) === ns.notArray;
+    await evs(p, [`(() => { document.querySelector("#pkHold .btn").click(); return 1; })()`, "wait:300"]);
+    r.exportSame = (await p.eval(lastBlob).catch(() => null)) === ns.notArray;
+    return r;
+  })]);
+  // N4: 断ったあと、いまの試合のシナリオ・時刻・選択が残り、解析の結果が候補の古い値にならない。
+  //     候補を解析したあとで断ったとき（控えに候補の値が入ったあと）も同じ。形も規則も通る文書には、解析のあとで断られるものが無いので、
+  //     解析の関数を 1 回だけ「解析してから例外」にして起こす（LATE_ON）。取り込みと、起動時の ?data= の 2 つで行う（ライブの再開は N2）。
+  //     通した候補（同じ試合 ID）の解析も、前の試合の古い値にならない
+  jobs.push(["n4", () => page(async (p) => {
+    const r = { started: await go(p, base + "?play=0&t=1500") };
+    const pos = `((st) => st.players.filter((q) => q.onPitch).map((q) => q.team + q.no + ":" + q.x.toFixed(3) + "," + q.y.toFixed(3)).join(";"))`;
+    const snap = `(() => { const A = RPDX.app, E = RPDX.engine; return JSON.stringify({ t: A.t, sel: A.selected && A.selected.team + ":" + A.selected.no,
+      sc: A.scenario === window.__spSc, label: A.scenario && A.scenario.label,
+      act: ${pos}(E.stateAt(A.match, E.actualScenario(A.match), 1500)), what: ${pos}(E.stateAt(A.match, A.scenario || E.actualScenario(A.match), 1500)),
+      frame: ${pos}(E.editFrameAt(A.match, E.actualScenario(A.match), 1500)) }); })()`;
+    await evs(p, [`(() => { document.querySelector("#plist .prow").click(); return 1; })()`, "wait:100", click("#shockAdd"), "wait:1500",
+      `(() => { window.__spSc = RPDX.app.scenario; return 1; })()`]);
+    const before = await p.eval(snap).catch(() => "x");
+    const reject = async (doc, name) => {
+      await evs(p, [click("#btnCustom"), fileInto("#bundleFile", JSON.stringify(doc), name), "wait:600"]);
+      const err = await p.eval(`document.querySelector("#bundleMsg").classList.contains("err")`).catch(() => false);
+      const now = await p.eval(snap).catch(() => "y");
+      return err && now === before && JSON.parse(before).sc === true;
+    };
+    r.shapeNg = await reject(ns.badColor, "a.json");
+    r.checkNg = await reject(ns.noGk, "b.json");
+    await evs(p, [LATE_ON]);
+    r.lateNg = await reject(ns.same, "d.json");
+    r.lateUsed = await p.eval(LATE_USED).catch(() => false);   // 1 回だけ呼ばれて、元へ戻った
+    await evs(p, [LATE_OFF]);
+    // 通した候補: 編集フレームは、控えを消して計算し直した値と同じ
+    await evs(p, [click("#btnCustom"), fileInto("#bundleFile", JSON.stringify(ns.same), "c.json"), "wait:800", closeModals]);
+    r.fresh = await p.eval(`(() => { const A = RPDX.app, E = RPDX.engine; if (!A.editFrame) return false;
+      const got = ${pos}(A.editFrame); E.clearCaches(); RPDX.danger.clearCaches(); RPDX.psy.clearCaches(); RPDX.physio.clearCaches();
+      return got === ${pos}(E.editFrameAt(A.match, A.scenario || E.actualScenario(A.match), A.editFrame.t)); })()`).catch(() => false);
+    // 起動時の ?data= で、候補を解析したあとに断ったとき、控えに候補の値が残らない（読み込む前に同じ差し替えを入れる）
+    await evs(p, ["localStorage.clear(), 1"]);   // 端末内の保存から先に読み込まれないように
+    const hook = await p.send("Page.addScriptToEvaluateOnNewDocument", { source: LATE_BOOT }).catch(() => null);
+    r.bootStarted = !!hook && await go(p, base + "?play=0&t=1500&data=" + encodeURIComponent(JSON.stringify(ns.same)));
+    r.bootUsed = await p.eval(LATE_USED).catch(() => false);
+    r.bootLate = await p.eval(NO_STALE).catch(() => false);
+    if (hook) await p.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: hook.identifier }).catch(() => 0);
+    return r;
+  })]);
+  const res = await pool(jobs.map(([k, f]) => async () => [k, await f()]), jobs.length > 1 ? 2 : 1);
+  for (const [k, r] of res) out[k] = r;
+  return out;
+};
+// 名前の合否: 手順の失敗の記録（miss）があって空で、ほかの項目がすべて真
+export const judgeNames = (res) => Object.values(res).map((r) => Array.isArray(r.miss) && r.miss.length === 0
+  && Object.entries(r).every(([k, v]) => k === "miss" || v === true));
+
+/* ============================ 計算役 ============================ */
+const WORKER_WATCH = `(() => {
+  const w = window.__spw = { made: 0, ok: 0, err: 0, warn: 0, wsrc: 0, req: {}, res: {}, lat: [] };
+  document.addEventListener("securitypolicyviolation", (e) => { if ((e.effectiveDirective || e.violatedDirective) === "worker-src") w.wsrc++; }, true);
+  const cw = console.warn;
+  console.warn = function (...a) { if (/worker|フォールバック/i.test(a.map(String).join(" "))) w.warn++; return cw.apply(this, a); };
+  const W0 = window.Worker;
+  if (!W0) return;
+  window.Worker = function (u, o) {
+    const x = new W0(u, o); w.made++;
+    const pm = x.postMessage.bind(x);
+    x.postMessage = (m) => { if (m && m.id != null) w.req[m.id] = { m, at: performance.now() }; return pm(m); };
+    x.addEventListener("message", (e) => {
+      const d = e.data || {}, q = w.req[d.id];
+      if (q) w.lat.push(Math.round(performance.now() - q.at));
+      if (d.pts) { w.ok++; w.res[d.id] = JSON.stringify(d.pts); } else w.err++;
+    });
+    x.addEventListener("error", () => { w.err++; });
+    return x;
+  };
+})();`;
+
+export const runWorker = async (browser, { html = readFileSync(distPath(), "utf8"), matchId = RPDX.data.MATCH.meta.id } = {}) => {
+  const srv = await serve({ "/rpdx.html": html });
+  const out = { made: 0, ok: 0, err: 0, warn: 0, wsrc: 0, same: false, lat: [], started: false };
+  try {
+    const page = await browser.newPage();
+    let w = null;
+    try {
+      await page.send("Page.addScriptToEvaluateOnNewDocument", { source: WORKER_WATCH });
+      await page.navigate(`${srv.origin}/rpdx.html?play=0&match=${encodeURIComponent(matchId)}`);
+      const t0 = Date.now();
+      while (!out.started && Date.now() - t0 < lim(20000)) {
+        out.started = await page.eval("!!(globalThis.RPDX && RPDX.app && RPDX.app.match && RPDX.app.match.meta.id === " + js(matchId) + ")").catch(() => false);
+        if (!out.started) await sleep(100);
+      }
+      // シナリオの計算を 1 回起こす（得点の記帳 → 結果の計算）
+      await page.eval(click("#shockAdd")).catch(() => {});
+      const t1 = Date.now();
+      while (Date.now() - t1 < lim(15000)) {
+        w = JSON.parse(await page.eval("JSON.stringify(window.__spw || null)").catch(() => "null"));
+        if (w && Object.values(w.req).some((q) => q.m.scen) && Object.keys(w.res).length >= Object.keys(w.req).length && w.ok >= 2) break;
+        await sleep(200);
+      }
+    } finally { await page.close(); }
+    if (!w) return out;
+    Object.assign(out, { made: w.made, ok: w.ok, err: w.err, warn: w.warn, wsrc: w.wsrc, lat: w.lat });
+    // file:// の同じ試合で、画面側（メインスレッドの曲線計算）が出す結果と比べる
+    const fp = await browser.newPage();
+    try {
+      const tmp = mkdtempSync(join(tmpdir(), "rpdx-spw-"));
+      const f = join(tmp, "rpdx.html");
+      writeFileSync(f, html);
+      await fp.navigate(`${pathToFileURL(f).href}?play=0&match=${encodeURIComponent(matchId)}`);
+      const t0 = Date.now();
+      let ready = false;
+      while (!ready && Date.now() - t0 < lim(20000)) { ready = await fp.eval("!!(globalThis.RPDX && RPDX.app && RPDX.app.match)").catch(() => false); if (!ready) await sleep(100); }
+      let same = Object.keys(w.res).length > 0;
+      for (const [id, pts] of Object.entries(w.res)) {
+        const q = w.req[id].m;
+        const mine = await fp.eval(`new Promise((done) => {
+          const R = RPDX, m = R.data.MATCHES[${js(q.matchId)}];
+          if (R.danger.isGeomOnly() !== ${!!q.geomOnly}) R.danger.setGeomOnly(${!!q.geomOnly});
+          const sc = ${js(q.scen)} ? R.scenlib.parse(m, ${js(q.scen)}).scenario : R.engine.actualScenario(m);
+          if (${!!q.withOutcome} && ${js(q.scen)}) R.sim.attach(m, sc);
+          R.danger.curveAsync(m, sc, ${js(q.opts)}, null, (p) => done(JSON.stringify(p)));
+        })`).catch(() => null);
+        if (mine !== pts) same = false;
+      }
+      out.same = same;
+      rmSync(tmp, { recursive: true, force: true });
+    } finally { await fp.close(); }
+  } finally { await srv.close(); }
+  return out;
+};
+export const judgeWorker = (w) => ({ ok: w.started && w.made >= 1 && w.ok >= 1 && w.err === 0 && w.warn === 0 && w.wsrc === 0 && w.same });
+
+/* ============================ 明細の置き場所 ============================ */
+// 手元だけ。リポジトリの外で、agents という名前のフォルダの中だけに書く。CI では書かない
+// 手元の明細の先頭: 何を・どの道具で・どこで試したか
+export const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+export const detailHead = ({ dist, chrome = null, env = process.env } = {}) => ({
+  tree: env.SEC_PROBE_TREE || null, dist: dist == null ? null : sha256(dist), tool: sha256(readFileSync(fileURLToPath(import.meta.url))),
+  chrome, node: process.version, at: new Date().toISOString(),
+});
+export const detailDir = () => {
+  const d = process.env.SEC_PROBE_OUT;
+  if (!d) return null;
+  if (process.env.CI) throw new Error("CI では明細を書かない");
+  const abs = resolve(d);
+  if (abs === REPO || abs.startsWith(REPO + sep)) throw new Error("明細はリポジトリの外に書く");
+  if (!abs.split(sep).includes("agents")) throw new Error("明細は agents/ の中に書く");
+  mkdirSync(abs, { recursive: true });
+  return abs;
+};
+
+/* ============================ 回す ============================ */
+export const pool = async (tasks, jobs) => {
+  const out = new Array(tasks.length);
+  let i = 0;
+  const one = async () => { while (i < tasks.length) { const k = i++; out[k] = await tasks[k](); } };
+  await Promise.all(Array.from({ length: Math.max(1, jobs) }, one));
+  return out;
+};
+
+const main = async () => {
+  const T0 = Date.now();
+  const only = (process.env.SEC_PROBE_ONLY || "A,A2,ctl,cov,names,worker").split(",");
+  const want = (k) => only.includes(k) || (k === "A2" && only.includes("cov"));
+  const jobs = +(process.env.SEC_PROBE_JOBS || 2);
+  const lines = [];
+  let failed = false;
+  const report = (name, pass, total, extra = "") => {
+    lines.push(line(name, pass, total, extra));
+    if (pass !== total) failed = true;
+  };
+  let detail = null, browser = null, head = null;
+  const details = [];
+  // 構成ごとのページ数（入口や構成を絞らない回では EXPECT と同じでなければ不合格）
+  const narrowed = !!(process.env.SEC_PROBE_ONLY || process.env.SEC_PROBE_ENTRIES);
+  const count = {};
+  try {
+    if (localOnlyUsed()) throw new Error("CI では手元向けの指定を使えない");
+    detail = detailDir();
+    // 組み立ての確かめ: dist の <meta> が組み立て結果と同じ・dist の中身から計算し直しても同じ
+    const dist = readFileSync(distPath(), "utf8");
+    if (detail) head = detailHead({ dist });
+    const metaOk = metaOf(dist) !== null && metaOf(dist) === metaOf(build()) && metaOf(dist) === cspFor(dist);
+    report("組み立て", metaOk ? 1 : 0, 1);
+    count.build = 1;
+    const smp = buildSamples();
+    const pick = process.env.SEC_PROBE_ENTRIES ? process.env.SEC_PROBE_ENTRIES.split(",") : null;
+    const ents = entries(smp).filter((e) => !pick || pick.includes(e.key));
+    const plans = Object.fromEntries(ents.map((e) => [e.key, planMarks(e)]));
+    const widest = ents.reduce((a, e) => (plans[e.key].fieldCount > plans[a.key].fieldCount ? e : a), ents[0]);
+    const tmp = mkdtempSync(join(tmpdir(), "rpdx-sph-"));
+    const files = { "/a.html": dist, "/a2.html": variant({ tt: true }), "/ctl.html": variant({ outputs: false }) };
+    for (const [k, v] of Object.entries(files)) writeFileSync(join(tmp, k.slice(1)), v);
+    const srv = await serve(files);
+    browser = await openBrowser();
+    if (head) head.chrome = (await browser.version().catch(() => ({}))).product || null;
+    const fileBase = (k) => pathToFileURL(join(tmp, k)).href;
+    try {
+      const keep = (cfg, e, r, j) => { if (detail) details.push({ cfg, entry: e.key, ok: j.ok, why: j.why, text: j.text, obs: { ...r, text: undefined, coverage: undefined, scripts: undefined }, ids: Object.fromEntries((j.text?.broken || []).map((id) => [id, plans[e.key].ids[id]])), made: r.made.map((id) => plans[e.key].ids[id]) }); };
+      // A と A2 は 1 つの順番待ちで回す。重いページ（全画面・欄の多い入口）を先に始めて、最後に 1 ページだけ残らないようにする
+      const tasks = [];   // { cfg, cost, run }
+      if (want("A")) {
+        for (const e of ents) for (const base of [fileBase("a.html"), srv.origin + "/a.html"])
+          tasks.push({ cfg: "A", cost: plans[e.key].fieldCount, run: async () => { const r = await runEntry(browser, { base, entry: e, plan: plans[e.key] }); const j = judgeA(r, plans[e.key], e); keep("A " + (base.startsWith("http") ? "http" : "file"), e, r, j); return j.ok; } });
+      }
+      const covPages = [];
+      if (want("A2")) {
+        const add = (e, base, extra = {}) => tasks.push({ cfg: "A2", cost: plans[e.key].fieldCount * (extra.tourAll ? 4 : 2), run: async () => {
+          const r = await runEntry(browser, { base, entry: e, plan: plans[e.key], coverage: true, ...extra });
+          const j = judgeA(r, plans[e.key], e, { tt: true, all: !!extra.tourAll });
+          keep("A2 " + (base.startsWith("http") ? "http" : "file") + (extra.tourAll ? " all" : ""), e, r, j);
+          covPages.push(r);
+          return j.ok;
+        } });
+        for (const e of ents) add(e, fileBase("a2.html"));
+        const h = ents.find((e) => e.key === "e8") || ents[0];
+        add(h, srv.origin + "/a2.html");
+        add(widest, fileBase("a2.html"), { tourAll: true });
+      }
+      if (tasks.length) {
+        const order = [...tasks].sort((x, y) => y.cost - x.cost);
+        const res = await pool(order.map((t) => t.run), jobs);
+        const of = (name) => res.filter((_, k) => order[k].cfg === name);
+        if (want("A")) report("A", of("A").filter(Boolean).length, of("A").length);
+        if (want("A2")) report("A2", of("A2").filter(Boolean).length, of("A2").length);
+        count.A = of("A").length; count.A2 = of("A2").length;
+      }
+      if (want("ctl")) {
+        const r = await runEntry(browser, { base: fileBase("ctl.html"), entry: widest, plan: plans[widest.key] });
+        const j = judgeControl(r);
+        keep("ctl", widest, r, j);
+        report("対照", j.ok ? 1 : 0, 1);
+        count.ctl = 1;
+      }
+      if (want("cov")) {
+        const c = coverageOf(covPages);
+        if (detail) details.push({ cfg: "cov", ...c });
+        report("実行率", c.ok ? c.hit : Math.min(c.hit, c.need - 1), c.need);
+        count.cov = c.need;
+      }
+      if (want("names")) {
+        const res = await runNames(browser, { base: fileBase("a.html"), smp });
+        const ok = judgeNames(res);
+        if (detail) details.push({ cfg: "names", res });
+        report("名前", ok.filter(Boolean).length, ok.length);
+        count.names = ok.length;
+      }
+      if (want("worker")) {
+        const w = await runWorker(browser);
+        const j = judgeWorker(w);
+        if (detail) details.push({ cfg: "worker", ...w, ok: j.ok });
+        report("計算役", j.ok ? 1 : 0, 1, w.lat.length ? `（応答 最大 ${Math.max(...w.lat)}ms・記録のみ）` : "");
+        count.worker = 1;
+      }
+      if (!narrowed) {
+        const ok = countOk(count, ents);
+        if (detail) details.push({ cfg: "count", count, expect: EXPECT });
+        report("ページ数", ok ? 1 : 0, 1);
+      }
+    } finally {
+      await browser.close();
+      browser = null;
+      await srv.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  } catch (e) {
+    if (detail) details.push({ cfg: "error", message: String(e && e.message) });
+    report("準備", 0, 1);
+  } finally {
+    if (browser) await browser.close();
+  }
+  const sec = ((Date.now() - T0) / 1000).toFixed(0);
+  emit([...lines, ...tail(sec, failed)]);
+  if (detail) writeFileSync(join(detail, `sec-probe-${new Date().toISOString().replace(/[:.]/g, "-")}.json`), JSON.stringify({ head, lines, details }, null, 1));
+  process.exit(failed ? 1 : 0);
+};
+
+// 直接起動されたときだけ回す。経路に別名（シンボリックリンク）があっても見分ける（見分け損ねて何もせずに 0 で終わらない）
+export const isMain = (argv1 = process.argv[1], self = fileURLToPath(import.meta.url)) => {
+  if (!argv1) return false;
+  try { return realpathSync(argv1) === realpathSync(self); } catch { return false; }
+};
+if (isMain()) {
+  // 想定外の例外でもスタックは出さない（CI の失敗は公開の Issue になる）
+  const bail = () => { emit([line("準備", 0, 1), ...tail("-", true)]); process.exit(1); };
+  process.on("uncaughtException", bail);
+  process.on("unhandledRejection", bail);
+  main().catch(bail);
+}

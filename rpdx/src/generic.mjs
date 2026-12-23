@@ -13,6 +13,9 @@
   const G = (R.generic = {});
   const N = R.noise, F = R.formations;
   const clamp = N.clamp;
+  // チームなどを外から来た名前で引くときは、自分で持っている項目だけを見る（原型の項目を拾わない）
+  const own = (o, k) => (o != null && Object.hasOwn(o, k) ? o[k] : undefined);
+  const KIT_KEYS = ["shirt", "shorts", "number", "gk", "gkNumber"];
 
   const BASE_ATTRS = {
     GK: [58, 70, 82, 28, 64, 82],
@@ -77,15 +80,27 @@
   };
 
   G.createMatch = (cfg) => {
+    // SEC-01: 外から来た試合定義は、形を確かめてから使う（URL・ファイル・貼り付け・端末内の保存）。
+    // 確かめる部品が無いときも通さない。
+    const chk = R.inputs ? R.inputs.matchCfg(cfg) : { ok: false, errors: ["確認の部品がありません"] };
+    if (!chk.ok) throw new Error("入力の形が正しくありません: " + chk.errors.join(" / "));
     const seed = N.seedOf(cfg.seed || (cfg.home.code + cfg.away.code));
     const mk = (side, tcfg, fallbackColor) => {
       const squad = tcfg.squad.map((p, i) => G.normalizePlayer(p, tcfg.code, i));
       const shape = tcfg.formation || "442";
+      const kitDefault = { shirt: tcfg.color || fallbackColor, shorts: "#20242C", number: "#0D1117", gk: "#7E57C2", gkNumber: "#EDE7F6" };
+      // キットの色が一部だけのときは、足りない色を既定値で埋める（種には入らない）。
+      // 全部あるときは元の入れ物のまま使う（書き出しのバイト列を変えない）。
+      let kit = tcfg.kit || kitDefault;
+      if (tcfg.kit && KIT_KEYS.some((k) => tcfg.kit[k] == null)) {
+        kit = { ...tcfg.kit };
+        for (const k of KIT_KEYS) if (kit[k] == null) kit[k] = kitDefault[k];
+      }
       const team = {
         code: tcfg.code, name: tcfg.name || tcfg.code, nameEn: tcfg.nameEn || tcfg.code,
         coach: tcfg.coach || "-",
         color: tcfg.color || fallbackColor, colorDeep: tcfg.colorDeep || "#101826",
-        kit: tcfg.kit || { shirt: tcfg.color || fallbackColor, shorts: "#20242C", number: "#0D1117", gk: "#7E57C2", gkNumber: "#EDE7F6" },
+        kit,
         squad, phases: [], captainOrder: tcfg.captainOrder || squad.filter(p => p.captain).map(p => p.no),
       };
       team.phases = [{ from: 0, shape, assign: tcfg.xi || G.autoXI(squad, shape) }];
@@ -163,7 +178,7 @@
     }
 
     const score = { [kA]: 0, [kB]: 0 };
-    for (const ev of events) if (ev.type === "goal") score[ev.team]++;
+    for (const ev of events) if (ev.type === "goal") score[ev.team] = own(score, ev.team) + 1;
 
     return {
       meta: {
@@ -205,7 +220,7 @@
   //   収録実試合（較正済み）は公式記録・golden 保護のため拒否する。scenario 級上書きの再マップは呼び出し側。
   G.editEntry = (match, team, no, patch) => {
     if (match.meta.calibrated !== false) return { ok: false, error: "較正済み（収録）試合は編集できません" };
-    const T = match.teams[team];
+    const T = own(match.teams, team);
     if (!T) return { ok: false, error: "チームが見つかりません" };
     const p = T.squad.find(q => q.no === no);
     if (!p) return { ok: false, error: "選手が見つかりません" };
@@ -217,6 +232,12 @@
     }
     if (patch.pos != null && String(patch.pos) !== p.pos && !["GK", "DF", "MF", "FW"].includes(String(patch.pos)))
       return { ok: false, error: "ポジションは GK/DF/MF/FW" };
+    // SEC-01: 名前は読み込みと同じ規則で確かめる（書き出したものを読み込みで断らないため）
+    if (patch.name != null) {
+      const nm = String(patch.name).trim();
+      const chk = !nm ? { ok: true } : R.inputs ? R.inputs.name(nm) : { ok: false };
+      if (!chk.ok) return { ok: false, error: "名前は 100 文字まで・制御文字は使えません" };
+    }
     if (patch.pos === "GK" && p.pos !== "GK") { /* スワップは下で処理 */ }
     else if (p.pos === "GK" && patch.pos != null && patch.pos !== "GK"
       && T.squad.filter(q => q.pos === "GK").length <= 1)
@@ -258,7 +279,7 @@
       p.no = newNo;
       for (const ph of T.phases) for (const s of Object.keys(ph.assign)) if (ph.assign[s] === no) ph.assign[s] = newNo;
       if (T.captainOrder) T.captainOrder = T.captainOrder.map(n => (n === no ? newNo : n));
-      for (const s of (match.subsActual[team] || [])) { if (s.out === no) s.out = newNo; if (s.in === no) s.in = newNo; }
+      for (const s of (own(match.subsActual, team) || [])) { if (s.out === no) s.out = newNo; if (s.in === no) s.in = newNo; }
       for (const ev of (match.events || [])) if (ev.team === team && ev.no === no) ev.no = newNo;
     }
     return { ok: true, newNo };

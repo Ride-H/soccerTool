@@ -1995,6 +1995,7 @@
     distCache.clear(); chainCache.clear(); trackCache.clear();
     restartCache.clear(); celeCache.clear(); panchorCache.clear(); pnetCache.clear();
     rankCache.clear(); lineCache.clear(); sepCache.clear(); basePosCache.clear();
+    htCorrCache.clear();                       // HT 修正の控えも試合 ID で引くので、一緒に消す
     stateMemo = null;
   };
 })();
