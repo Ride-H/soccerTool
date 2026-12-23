@@ -16,6 +16,8 @@ const count = (s, re) => (s.match(new RegExp(re.source, re.flags.includes("g") ?
 const where = (re) => FILES.flatMap((f) => (count(SRC[f], re) ? [`${f}×${count(SRC[f], re)}`] : []));
 const UI = SRC["app/ui.mjs"];
 const MK = SRC["app/markup.mjs"];
+// 時刻の呼び出しを使うファイルと、そこで名前で渡してよい関数（1 ファイルに 1 つ）
+const TIMER_NAMES = { "app/ui.mjs": "wait", "src/danger.mjs": "chunk", "src/physio.mjs": "chunk" };
 
 test("HTML という並びは、書き込み口の中の 3 か所だけ", () => {
   assert.deepEqual(where(/HTML/), ["app/markup.mjs×3"]);
@@ -27,13 +29,20 @@ test("文字を処理として読む口を使わない", () => {
   for (const re of [/createContextualFragment/, /document\s*\.\s*write/, /DOMParser/, /javascript:/i, /setAttribute\(\s*["'`]on/i, /allow-duplicates/, /\beval\s*\(/, /\bFunction\s*\(/]) {
     assert.deepEqual(where(re), [], String(re));
   }
-  // 時刻の呼び出しには関数を渡す（その場の関数の式か、決まった名前の関数）
+  // 時刻の呼び出しには () => の形で渡す。名前で渡すのは、上の一覧の名前だけ
   for (const f of FILES) {
-    for (const m of SRC[f].matchAll(/\bset(?:Timeout|Interval)\s*\(\s*([^,)]*)/g)) {
-      const a = m[1].trim();
-      assert.ok(/^(?:\(|function\b|async\b)/.test(a) || ["wait", "chunk"].includes(a), `${f}: ${m[0].slice(0, 40)}`);
+    const name = TIMER_NAMES[f];
+    const other = new RegExp(String.raw`\bset(?:Timeout|Interval)\b(?!\s*\(\s*(?:\(\s*\)\s*=>${name ? String.raw`|${name}\s*,` : ""}))`, "g");
+    for (const m of SRC[f].matchAll(other)) {
+      const line = SRC[f].slice(0, m.index).split("\n").length;
+      assert.fail(`${f}:${line} 時刻の呼び出しには () => の形で渡す（注釈の中の語も数える）: ${SRC[f].slice(m.index, m.index + 40)}`);
     }
+    if (!name) continue;
+    const once = `${f}: ${name} は時刻の呼び出し用の名前。const ${name} = () => の形で 1 回だけ書く。ほかの変数は別の名前にする`;
+    assert.equal(count(SRC[f], new RegExp(String.raw`\b(?:const|let|var)\s+${name}\b`)), 1, once);
+    assert.equal(count(SRC[f], new RegExp(String.raw`\bconst\s+${name}\s*=\s*\(\s*\)\s*=>`)), 1, once);
   }
+  assert.deepEqual(FILES.filter((f) => /\bset(?:Timeout|Interval)\b/.test(SRC[f])), Object.keys(TIMER_NAMES), "時刻の呼び出しを使うファイルが一覧と違う。足すときは、理由と一緒に一覧を直す");
   assert.deepEqual(where(/srcdoc/), ["app/markup.mjs×1"], "禁止する属性の一覧の中だけ");
 });
 
@@ -106,6 +115,7 @@ test("外とのやり取りの口は決まった所だけで、数も決まっ�
   assert.deepEqual(where(/(?<![.\w$])open\s*\(/), [], "通信");
   assert.deepEqual(where(/new (?:Image|Audio|Video)\(|\.src\s*=|\.srcset\s*=|\.action\s*=|\.formAction\s*=|\.ping\s*=(?!=)|\.poster\s*=(?!=)|\.submit\(/), [], "読み込みと送信");
   assert.deepEqual(where(/createElementNS|setAttributeNS/), [], "名前空間つき");
+  assert.deepEqual(where(/createAttribute|AttributeNode|NamedItem|\battributes\b/), [], "属性は markup か setAttribute で書く。attributes という語は、ほかの意味（3D の入れ物・見張りの設定・英語の表示）でも使わない（注釈の中の語も数える）");
   assert.deepEqual(where(/\[\s*["'`](?:href|src|srcset|action|formAction|formaction|srcdoc|ping|poster|location)["'`]\s*\]/), [], "角かっこの名前");
   assert.deepEqual(where(/Object\.assign\([^;]*?\b(?:href|src|srcset|action|formAction|ping|poster|srcdoc)\s*:/), [], "まとめての代入");
   for (const f of APP_JS) assert.equal(count(SRC[f], /\bhref\s*:/), 0, `${f}: href`);
@@ -115,8 +125,10 @@ test("外とのやり取りの口は決まった所だけで、数も決まっ�
     const rest = SRC[f].replace(/layout\(location=\d+\)/g, "").replace(/\blocation\.(?:search|protocol)\b/g, "").replace(/\bg\.location \?/g, "");
     assert.equal(count(rest, /\blocation\b/), 0, `${f}: location`);
   }
+  assert.deepEqual(where(/(?<!\brole\s*=\s*["']|["']role["']\s*,\s*["'])\bnavigation\b/), [], "画面の移動はしない。navigation は role の値としてだけ書ける（注釈の中の語も数える）");
   for (const m of UI.matchAll(/setAttribute\(\s*([^,)]*)/g)) assert.ok(/^["'](?:role|aria-[a-z]+)["']$/.test(m[1].trim()), `setAttribute(${m[1]})`);
   assert.deepEqual(APP_JS.flatMap((f) => [...SRC[f].matchAll(/setAttribute\(/g)].length && f !== "app/ui.mjs" ? [f] : []), [], "setAttribute は ui.mjs だけ");
+  assert.deepEqual(where(/setAttribute(?!\()/), [], 'setAttribute は、要素に続けて setAttribute("role" か "aria-…", 値) の形で書く（注釈の中の語も数える）');
   const TAGS = new Set(["canvas", "a", "b", "button", "div", "span"]);
   for (const f of APP_JS) {
     for (const m of SRC[f].matchAll(/createElement\(\s*([^)]*)\)/g)) {
@@ -124,6 +136,7 @@ test("外とのやり取りの口は決まった所だけで、数も決まっ�
       assert.ok(t && TAGS.has(t[1]), `${f}: createElement(${m[1]})`);
     }
   }
+  assert.deepEqual(where(/href/i), ["app/markup.mjs×2", "app/ui.mjs×1"], "href は、書き出しの 1 か所と禁止の一覧だけ。書き出しを足すときは downloadText を通す（注釈の中の語も数える）");
   assert.deepEqual(where(/\.href\s*=/), ["app/ui.mjs×1"], "href");
   assert.match(UI, /\.href\s*=\s*url\b/, "書き出しの href は自分で作った blob の URL");
 });
