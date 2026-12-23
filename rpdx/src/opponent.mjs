@@ -87,7 +87,7 @@
   OPP.iflAt = (match, scenario, t) => {
     const E = R.engine, T = R.tactics, D = R.danger;
     scenario = scenario || E.actualScenario(match);
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     let base = iflCache.get(key);
     if (!base) {
       // 8秒格子で全編を前計算（危険度曲線は既存キャッシュを再利用）

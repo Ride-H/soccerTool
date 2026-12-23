@@ -503,7 +503,7 @@
     g.beginPath(); g.roundRect(128 - tw / 2, 96, tw, 32, 8);
     g.fillStyle = "rgba(8,12,22,0.78)"; g.fill();
     g.fillStyle = "#EAF0FB";
-    g.fillText(name, 128, 112 + 1);
+    g.fillText(name, 128, 112 + 1, 218);   // 板の内側（240 − 余白 22）に収める（長い名前は横に詰まる）
     return cv;
   };
 
@@ -697,29 +697,32 @@
     const txNet = canvasTex(gl, makeNetCanvas(), false);
     const txGlow = canvasTex(gl, makeGlowCanvas(), false);
 
-    // 汎用テキスト・テクスチャ（速度ラベル/選手タグ — 内容キーでキャッシュ）
+    // 汎用テキスト・テクスチャ（速度ラベル/選手タグ）。置き場所（key）ごとに 1 枚で、描いた文字（text）も鍵のうち。
+    // 文字が変わったら、前の絵を捨ててから描き直す（#216 — 名前を変えるたびに絵がたまらない）
     const textCache = new Map();
-    const textTex = (key, draw) => {
-      if (textCache.has(key)) return textCache.get(key);
+    const textTex = (key, text, draw) => {
+      const hit = textCache.get(key);
+      if (hit && hit.text === text) return hit;
+      if (hit) gl.deleteTexture(hit.tx);
       const cv = document.createElement("canvas");
       draw(cv);
-      const entry = { tx: canvasTex(gl, cv), w: cv.width, h: cv.height };
+      const entry = { text, tx: canvasTex(gl, cv), w: cv.width, h: cv.height };
       textCache.set(key, entry);
       return entry;
     };
-    // 「24 | SANO」タグ（選手毎キャッシュ）
-    const nameTagTex = (team, p) => textTex(`tag:${team}:${p.no}`, (cv) => {
+    // 「24 | SANO」タグ（選手毎キャッシュ）。name は画面の部品から渡された名前（仮定で変えた名前も出る）
+    const nameTagTex = (team, no, name) => textTex(`tag:${team}:${no}`, name, (cv) => {
       cv.width = 512; cv.height = 80;
       const g = cv.getContext("2d");
-      const surname = (p.name || "").trim().split(/\s+/).pop().toUpperCase();
+      const surname = (name || "").trim().split(/\s+/).pop().toUpperCase();
       g.font = "600 46px -apple-system, 'Helvetica Neue', sans-serif";
       g.textAlign = "center"; g.textBaseline = "middle";
       g.shadowColor = "rgba(4,8,16,0.9)"; g.shadowBlur = 10; g.shadowOffsetY = 2;
       g.fillStyle = "rgba(233,240,250,0.92)";
-      g.fillText(`${p.no} | ${surname}`, 256, 40, 500);
+      g.fillText(`${no} | ${surname}`, 256, 40, 500);
     });
     // 「18 km/h」（整数km/h × チーム色でキャッシュ — 生成は最大 ~36×2 枚）
-    const speedTagTex = (kmh, colorCss) => textTex(`spd:${kmh}:${colorCss}`, (cv) => {
+    const speedTagTex = (kmh, colorCss) => textTex(`spd:${kmh}:${colorCss}`, "", (cv) => {
       cv.width = 384; cv.height = 84;
       const g = cv.getContext("2d");
       g.textAlign = "center"; g.textBaseline = "middle";
@@ -737,15 +740,17 @@
     const heatCtx = heatCv.getContext("2d");
     const txHeat = canvasTex(gl, heatCv, false);
 
-    // ラベルキャッシュ
+    // ラベルキャッシュ。選手ごとに 1 枚で、名前（p.label）も鍵のうち。変わったら前の絵を捨ててから描き直す（#216）
     const labelCache = new Map();
     const labelTex = (team, p, captain) => {
       const key = `${team}:${p.no}:${captain ? 1 : 0}:${p.role === "GK" ? "gk" : "f"}`;
-      if (labelCache.has(key)) return labelCache.get(key);
+      const hit = labelCache.get(key);
+      if (hit && hit.name === p.label) return hit.tx;
+      if (hit) gl.deleteTexture(hit.tx);
       const kit = match.teams[team].kit;
       const useKit = p.role === "GK" ? { shirt: kit.gk, number: kit.gkNumber } : { shirt: kit.shirt, number: kit.number };
       const tx = canvasTex(gl, makeLabelCanvas(p.no, p.label, useKit, { captain }));
-      labelCache.set(key, tx);
+      labelCache.set(key, { name: p.label, tx });
       return tx;
     };
 
@@ -1833,7 +1838,7 @@
           const spd = speedTagTex(Math.min(L.kmh, 36), kitCss);
           const yBase = options.labels ? 3.75 : 2.9;      // 番号ラベルと重ならない高さ
           if (L.withName) {
-            const tag = nameTagTex(L.team, p);
+            const tag = nameTagTex(L.team, L.no, L.name);
             useTex(billboard(L.x, yBase + s * 0.62, -L.y, s * 2.4, s * 0.375), tag.tx, { alpha: 0.95, fog: 1e9 });
             drawMesh(mVQuad);
           }

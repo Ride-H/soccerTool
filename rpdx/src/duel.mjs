@@ -38,7 +38,7 @@
   // 全ファウル: [{t, x, y, winner:{team,no}, loser:{team,no}, score, card:null|"Y"}]
   DUEL.foulsOf = (match, scenario) => {
     scenario = scenario || E.actualScenario(match);
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     const hit = foulCache.get(key);
     if (hit) return hit;
     const N = R.noise;

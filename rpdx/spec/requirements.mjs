@@ -26,6 +26,10 @@ export const REQUIREMENTS = [
       { kind: "test", file: "engine.test.mjs", name: "決定論: 同一時刻の二重評価が完全一致" },
       { kind: "test", file: "property.test.mjs", name: "生成シナリオ空間で決定論" },
       { kind: "test", file: "property.test.mjs", name: "スクラブ順序非依存" },
+      // #216 計算の控えの鍵（前に何を見たかで、値が変わらない）
+      { kind: "test", file: "cachekey.test.mjs", name: "結果が付く前に描いた時刻を、付いたあとに描き直しても、別に作った世界と同じ位置" },
+      { kind: "test", file: "cachekey-exit.test.mjs", name: "中身が同じ別の物体で幾何のみモードを替えても、前のモードの結果が出ない" },
+      { kind: "test", file: "cachekey-app.test.mjs", name: "短い印が同じになる別の編集でも、曲線が混ざらない" },
     ],
   },
   {

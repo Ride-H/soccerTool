@@ -257,7 +257,7 @@
     return out;
   };
   const latticeAt = (match, scenario, gt, opts) => {
-    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${opts.includeGK ? 1 : 0}|g${GEOM_ONLY ? 1 : 0}`;
+    const key = `${E.cacheKey(match, scenario)}|${opts.includeGK ? 1 : 0}|g${GEOM_ONLY ? 1 : 0}`;
     let m = pressLattice.get(key);
     if (!m) { m = new Map(); pressLattice.set(key, m); }
     if (m.has(gt)) return m.get(gt);
@@ -430,7 +430,7 @@
   /* ---- タイムライン曲線（チャンク計算・キャッシュ） ---- */
   const curveCache = new Map();
   const curveKey = (match, scenario, step, opts) =>
-    `${match.meta.id}|${E.scenarioKey(scenario)}|${step}|${opts.includeGK ? 1 : 0}|g${GEOM_ONLY ? 1 : 0}`;
+    `${E.cacheKey(match, scenario)}|${step}|${opts.includeGK ? 1 : 0}|g${GEOM_ONLY ? 1 : 0}`;
   D.curve = (match, scenario, opts = {}) => {
     scenario = scenario || E.actualScenario(match);
     const step = opts.step || 6;
@@ -454,6 +454,9 @@
     const step = opts.step || 6;
     const key = curveKey(match, scenario, step, opts);
     if (curveCache.has(key)) { onDone(curveCache.get(key)); return; }
+    // 始めの写しで最後まで計算し、始めの鍵で控える（#216）。途中で元のシナリオに結果が付いても、
+    // 前半と後半で別の世界の値が混ざらない。
+    scenario = { ...scenario };
     const range = E.playedRange(match);
     const keys = E.teamKeys(match);
     const pts = [];

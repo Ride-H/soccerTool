@@ -29,12 +29,16 @@
     team || match.possessionPlus || E.teamKeys(match)[0];
 
   // 結果再構成のシナリオ単位メモ（objective と score の二重計算を避ける・決定論不変）
-  const ocCache = new WeakMap();
+  // これから結果を作るための控えなので、鍵には結果を入れず、得点の足し引きの指定を入れる（#216）
+  const ocCache = new Map();
+  const OC_CACHE_MAX = 64;
   const outcomeOf = (match, scenario) => {
     if (scenario.actual) return null;
-    if (ocCache.has(scenario)) return ocCache.get(scenario);
+    const key = `${E.planCacheKey(match, scenario)}|g${D.isGeomOnly() ? 1 : 0}`;
+    if (ocCache.has(key)) return ocCache.get(key);
     const oc = SIM.outcome(match, scenario);
-    ocCache.set(scenario, oc);
+    if (ocCache.size >= OC_CACHE_MAX) ocCache.clear();
+    ocCache.set(key, oc);
     return oc;
   };
   const scoreMap = (match, scenario) => {
