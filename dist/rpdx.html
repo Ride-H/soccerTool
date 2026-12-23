@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-CPiYrEMGpuz9ETWZEDkqvpItFL4TdiBWrfE9HUnxp4o=' 'sha256-yVXGnsetYxHx5NBooYGhnDabZEofmeF56ZcMlNjrZfw='; style-src 'unsafe-inline'; style-src-elem 'sha256-ohHcd+ZTgd2d/oUDIyZF4mzLinBOO96kd14unue4Bpg='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-FhcsOoRj4P8Yw9YFP/cSwB9S8Z6Ea7yy6q85K1LfLSo=' 'sha256-FVoAwx/ugeL26rJvNy5dTUzgvphnuIcBXqcEM9QqCpQ='; style-src 'unsafe-inline'; style-src-elem 'sha256-ohHcd+ZTgd2d/oUDIyZF4mzLinBOO96kd14unue4Bpg='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <script>window.__rpdxCsp=0;document.addEventListener("securitypolicyviolation",function(e){window.__rpdxCsp++;try{console.warn("CSP",e.violatedDirective,e.blockedURI)}catch(_){}});</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RPD-X | 日本 × ブラジル 2026 — D²-Field 戦術解析</title>
@@ -3411,10 +3411,10 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     }
     return h || 1;
   };
-  // キャッシュ・キー: outcome の有無で世界（アンカー/イベント）が変わる。
+  // 「往復で同じ試合か」を確かめるための短い印。控え（キャッシュ）の鍵には使わない（#216 —
+  // 項目を手で並べた短い印なので、違う中身が同じ値になりうる。控えは下の E.cacheKey で引く）。
   // opponentHt（#61 HT修正ハンディ）は「表示・ブレンドの変調」であり世界シード
-  //（scenarioHash→チェーン）には入れない。ただし位置・危険度が変わるため
-  // キャッシュ・キーには含めて衝突を防ぐ。
+  //（scenarioHash→チェーン）には入れない。ただし位置・危険度が変わるため、ここには含める。
   E.scenarioKey = (scenario) => {
     const ht = scenario && scenario.opponentHt
       ? `${scenario.opponentHt.team}:${scenario.opponentHt.archetype || ""}:${scenario.opponentHt.staff || 0}:${scenario.opponentHt.stages || 0}`
@@ -3456,6 +3456,163 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     return `${E.scenarioHash(scenario)}|${scenario && scenario.outcome ? scenario.outcome.sig : 0}|${ht}|${ea}|${ao}|${nm}`;
   };
 
+  /* ------------------------- 控えの鍵（#216） -------------------------
+     計算の控え（キャッシュ）は、すべて E.cacheKey で引く。
+       「試合の番号 | 試合の ID | 世界の番号」
+     世界の番号は、シナリオの中身すべてを決まった並びの文字にし、短い番号に置き換えたもの。
+     項目を手で並べないので、項目が増えても鍵から漏れない。結果（outcome）も、短い署名ではなく
+     中身を入れるので、結果が付く前と後・似た結果どうしが混ざらない。
+     番号は増えるだけで、使い回さない。 */
+  // 上限（試験で小さく替えられるように、1 か所に置く）
+  E.KEY_LIMITS = {
+    depth: 64,               // 入れ子の深さ
+    chars: 1048576,          // 1 つのシナリオの文字の合計（1MB）
+    entries: 2000,           // 「文字 → 番号」の表の件数
+    totalChars: 33554432,    // 同じ表の文字の合計（32MB）
+  };
+  // シナリオ直下で鍵に入れない項目。ここに無い項目は、知らない名前でもすべて入れる
+  const KEY_SKIP = ["id", "label", "actual", "__notified"];
+  // 得点の足し引きの指定は、結果を通してだけ世界に効く（結果の中身が鍵に入る）
+  const SKIP_FOR_WORLD = new Set([...KEY_SKIP, "shockGoals", "removeGoals"]);
+  // 結果を作る側の控えは、結果を除き、代わりに足し引きの指定を入れる
+  const SKIP_FOR_PLAN = new Set([...KEY_SKIP, "outcome"]);
+  // 「結果なし」: 欄が無い・undefined・null・署名 0 は、どれも同じ世界
+  const isNoOutcome = (oc) => oc == null || oc.sig === 0;
+  const isPlainObject = (v) => {
+    const proto = Object.getPrototypeOf(v);
+    return proto === null || Object.getPrototypeOf(proto) === null;
+  };
+  // 数・文字・真偽・null を、型の印と長さを付けた文字にする。ほかの型は null
+  const scalarText = (v) => {
+    if (v === null) return "N";
+    if (v === undefined) return "U";
+    if (v === true) return "T";
+    if (v === false) return "F";
+    if (typeof v === "number") return "n" + (Object.is(v, -0) ? "-0" : v) + ";";
+    if (typeof v === "string") return "s" + v.length + ":" + v;
+    return null;
+  };
+  // 中身を決まった並びの文字にする。空の入れ物は「無い」と同じ。再帰しない（深い入れ子で落ちないため）。
+  // 深すぎる・大きすぎる・文字にできない中身なら null を返す（呼ぶ側が、その物体だけの番号を振る）
+  const contentText = (scenario, skip) => {
+    const out = [], stack = [];
+    let left = E.KEY_LIMITS.chars;
+    const put = (text) => { left -= text.length; out.push(text); };
+    // mark: 空だったときに戻す位置 / subsLevel: 交代の表示用の分（subs[チーム][順番].min）を見分ける段
+    const enter = (v, mark, subsLevel) => {
+      if (stack.length >= E.KEY_LIMITS.depth) return false;
+      let keys = null;
+      if (!Array.isArray(v)) {
+        if (!isPlainObject(v)) return false;
+        keys = [];
+        for (const k in v) { if (keys.length > left) return false; keys.push(k); }
+        keys.sort();
+      }
+      const size = keys ? keys.length : v.length;
+      if (size > left) return false;
+      put(keys ? "{" : "[" + size + ":");
+      stack.push({ v, keys, size, mark, subsLevel, i: 0, body: out.length });
+      return true;
+    };
+    if (!enter(scenario, 0, 0)) return null;
+    while (stack.length) {
+      const f = stack[stack.length - 1];
+      if (f.i >= f.size) {
+        stack.pop();
+        if (out.length > f.body) { put(f.keys ? "}" : "]"); continue; }
+        out.length = f.mark;                                    // 空の入れ物: 名前ごと取り消す
+        if (stack.length && !stack[stack.length - 1].keys) put("E");   // 並びの中では、場所だけ残す
+        continue;
+      }
+      const k = f.keys ? f.keys[f.i] : f.i;
+      f.i++;
+      const top = stack.length === 1;
+      if (f.keys && ((top && skip.has(k)) || (f.subsLevel === 3 && k === "min"))) continue;
+      const v = f.v[k];
+      if (top && k === "outcome" && isNoOutcome(v)) continue;
+      const mark = out.length;
+      if (f.keys) put(k.length + ":" + k);
+      if (typeof v === "string" && v.length > left) return null;
+      if (v !== null && typeof v === "object") {
+        const subsLevel = top ? (k === "subs" ? 1 : 0) : (f.subsLevel ? f.subsLevel + 1 : 0);
+        if (!enter(v, mark, subsLevel)) return null;
+      } else {
+        const text = scalarText(v);
+        if (text === null) return null;
+        put(text);
+      }
+      if (left < 0) return null;
+    }
+    return out.join("");
+  };
+
+  // 「文字 → 番号」の表。上限を超えたら、使っていない古いものから捨てる
+  const worldTable = new Map();   // 文字 → { no, size, used }
+  let worldSeq = 0, worldAge = 0, worldChars = 0;
+  const numberOf = (text) => {
+    let e = worldTable.get(text);
+    if (e) { e.used = worldAge; return e; }
+    e = { no: ++worldSeq, size: text.length, used: ++worldAge };
+    worldTable.set(text, e);
+    worldChars += e.size;
+    while (worldTable.size > E.KEY_LIMITS.entries || worldChars > E.KEY_LIMITS.totalChars) {
+      let oldText = null, old = null;
+      for (const [t, x] of worldTable) if (!old || x.used < old.used) { oldText = t; old = x; }
+      worldTable.delete(oldText);
+      worldChars -= old.size;
+    }
+    return e;
+  };
+
+  // 近道: 物体ごとに「前に作った番号」と「直下の項目すべての名前と参照」を覚え、
+  // 1 つも変わっていなければ使い回す。2 段目より深い所への書き込みは見つけられないので、
+  // 使っているシナリオの中身は書き換えず、S.fork で写してから書くこと。
+  let worldMemo = new WeakMap(), planMemo = new WeakMap();
+  const topUnchanged = (scenario, m) => {
+    let i = 0;
+    for (const k in scenario) {
+      if (m.names[i] !== k || !Object.is(m.vals[i], scenario[k])) return false;
+      i++;
+    }
+    return i === m.names.length;
+  };
+  const memoOf = (memo, scenario, skip, kind) => {
+    const hit = memo.get(scenario);
+    if (hit && topUnchanged(scenario, hit)) { hit.entry.used = worldAge; return hit; }
+    const names = [], vals = [];
+    for (const k in scenario) { names.push(k); vals.push(scenario[k]); }
+    const text = contentText(scenario, skip);
+    const entry = text === null ? { no: ++worldSeq, size: 0, used: 0 } : numberOf(kind + text);
+    const m = { names, vals, entry, matchNo: 0, matchId: null, key: "" };
+    memo.set(scenario, m);
+    return m;
+  };
+
+  // 試合の番号: 試合の物体ごとに 1 つ。ID が同じで中身の違う試合を混ぜないため
+  const matchNos = new WeakMap();
+  let matchSeq = 0;
+  const matchNoOf = (match) => {
+    let no = matchNos.get(match);
+    if (no === undefined) { no = ++matchSeq; matchNos.set(match, no); }
+    return no;
+  };
+  // 試合をその場で書き換えたら呼ぶ（前の中身で作った控えは、古い番号の下に残り、引かれなくなる）
+  E.renewMatchNo = (match) => { matchNos.set(match, ++matchSeq); };
+
+  const joinKey = (match, m) => {
+    const no = matchNoOf(match), id = match.meta.id;
+    if (m.matchNo !== no || m.matchId !== id) {
+      m.matchNo = no; m.matchId = id;
+      m.key = no + "|" + id + "|" + m.entry.no;
+    }
+    return m.key;
+  };
+  E.cacheKey = (match, scenario) => (scenario
+    ? joinKey(match, memoOf(worldMemo, scenario, SKIP_FOR_WORLD, "W"))
+    : matchNoOf(match) + "|" + match.meta.id + "|0");
+  // 結果を作る側（ポリシー探索）の控え用: 結果を除き、得点の足し引きの指定を入れた鍵
+  E.planCacheKey = (match, scenario) => joinKey(match, memoOf(planMemo, scenario, SKIP_FOR_PLAN, "P"));
+
   // #61: HT修正力ハンディ — scenario.opponentHt = {team, archetype?|staff/stages/toolShare/fieldShare}
   // 指定チームの「HT近傍のフェーズ切替」を、体制脆弱性に応じて遅延・鈍化させる。
   // 飽和(backlog)は actual 世界の前半から算出（what-if 自身を参照しない — 再帰回避）。
@@ -3463,7 +3620,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   E.htCorrectionOf = (match, scenario, team) => {
     const o = scenario && scenario.opponentHt;
     if (!o || o.team !== team || !R.opponent) return null;
-    const key = match.meta.id + "|" + E.scenarioKey(scenario) + "|" + team;
+    const key = E.cacheKey(match, scenario) + "|" + team;
     const hit = htCorrCache.get(key);
     if (hit !== undefined) return hit;
     const base = o.archetype && R.opponent.ARCHETYPES[o.archetype] ? R.opponent.ARCHETYPES[o.archetype] : {};
@@ -3649,7 +3806,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     //   「同一ハッシュ⇒同一チェーン」の契約を守る（編集は動きの拘束であり物語の再シードではない）。
     //   これにより多重編集でも保持者系列が安定し、保持者編集→ボール追随が決定論で成立する。
     if (chainBuilding) return base;
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     if (panchorCache.has(key)) return panchorCache.get(key);
     // チェーンのリスタート/タックル・アンカーを合流（buildChain はガード下で base のみ参照）
     const chain = buildChain(match, scenario);
@@ -3662,7 +3819,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   /* ------------------------------ ボール ------------------------------ */
   const trackCache = new Map();
   const buildBallTrack = (match, scenario) => {
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     if (trackCache.has(key)) return trackCache.get(key);
     const list = [];
     for (const a of ballAnchorsOf(match, scenario)) {
@@ -3703,14 +3860,6 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   // 注意: lineComputing 中はライン同期/ランが無効化された「別の値」になるため
   // キーに含めて分離する（混ぜると再帰ガードが壊れる）。
   const basePosCache = new Map();
-  // シナリオ→短トークン（ホットパスで scenarioHash の再計算を避ける）
-  const scenTokMap = new WeakMap();
-  let scenTokSeq = 0;
-  const scenTok = (sc) => {
-    let tok = scenTokMap.get(sc);
-    if (tok === undefined) { tok = ++scenTokSeq; scenTokMap.set(sc, tok); }
-    return tok;
-  };
   const basePosOf = (match, scenario, team, no, slot, t) => {
     // chainBuilding 中はラン(#30)が無効化された「別の値」— メモを迂回して混入を防ぐ
     // （チェーン構築はシナリオ毎に1回きり・キャッシュ済みなのでメモ価値も低い）
@@ -3721,7 +3870,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
         P: E.possessionAt(match, t, scenario), ballS: E.ballSlowAt(match, t),
       });
     }
-    const key = scenTok(scenario) + "|" + team + no + "|" + slot.id + "|" + t + "|" + (lineComputing ? 1 : 0);
+    const key = E.cacheKey(match, scenario) + "|" + team + no + "|" + slot.id + "|" + t + "|" + (lineComputing ? 1 : 0);
     const hit = basePosCache.get(key);
     if (hit !== undefined) return hit;
     const half = E.halfOf(match, t);
@@ -3762,7 +3911,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   // 自チーム最終ラインの合意 x（同期前の生 base x の平均）
   E.defensiveLineAt = (match, scenario, team, t) => {
     scenario = scenario || E.actualScenario(match);
-    const key = match.meta.id + "|" + E.scenarioKey(scenario) + "|L|" + team + "|" + t;
+    const key = E.cacheKey(match, scenario) + "|L|" + team + "|" + t;
     const hit = lineCache.get(key); if (hit) return hit;
     const half = E.halfOf(match, t);
     const dir = match.dir[team][half === 1 ? "h1" : "h2"];
@@ -3788,7 +3937,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   E.offsideLineAt = (match, scenario, attackingTeam, t) => {
     scenario = scenario || E.actualScenario(match);
     const opp = E.oppOf(match, attackingTeam);
-    const key = match.meta.id + "|" + E.scenarioKey(scenario) + "|O|" + attackingTeam + "|" + t;
+    const key = E.cacheKey(match, scenario) + "|O|" + attackingTeam + "|" + t;
     const hit = lineCache.get(key); if (hit) return hit;
     const half = E.halfOf(match, t);
     const dir = match.dir[attackingTeam][half === 1 ? "h1" : "h2"];   // 攻撃方向（深さ=dir·x）
@@ -3839,7 +3988,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   };
 
   const buildChain = (match, scenario) => {
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     if (chainCache.has(key)) return chainCache.get(key);
     chainBuilding = true;   // 生成中はチェーン由来アンカーを参照しない（循環回避・決定論）
     try {
@@ -4232,7 +4381,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   const pnetCache = new Map();
   E.passNetwork = (match, scenario, upTo) => {
     scenario = scenario || E.actualScenario(match);
-    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${Math.round(upTo / 30)}`;
+    const key = `${E.cacheKey(match, scenario)}|${Math.round(upTo / 30)}`;
     if (pnetCache.has(key)) return pnetCache.get(key);
     const chain = buildChain(match, scenario);
     const out = {};
@@ -4418,7 +4567,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   /* --------------------- 再開（キックオフ）と祝祭の窓 --------------------- */
   const restartCache = new Map();
   const restartWindows = (match, scenario) => {
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     if (restartCache.has(key)) return restartCache.get(key);
     const rs = [];
     for (const a of ballAnchorsOf(match, scenario)) if (a.x === 0 && a.y === 0) rs.push(a.t);
@@ -4434,7 +4583,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     return bd < 6 ? best : null;
   };
   const goalCelebrations = (match, scenario) => {
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     if (celeCache.has(key)) return celeCache.get(key);
     const cs = [];
     for (const ev of E.eventsOf(match, scenario)) if (ev.type === "goal") {
@@ -4467,7 +4616,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   /* ---- ラン保護窓（#30）: 記録イベント近傍でオフボールランを止める（縁4sスムーズ） ---- */
   const protectCache = new Map();
   const runProtectAt = (match, scenario, t) => {
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     let wins = protectCache.get(key);
     if (!wins) {
       wins = [];
@@ -4873,7 +5022,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   const rankCache = new Map();
   const pressRankAt = (match, scenario, t, carrier, carrierPos) => {
     if (!carrier || carrier.mode !== "hold" || !carrierPos) return null;
-    const key = match.meta.id + "|" + E.scenarioKey(scenario) + "|" + t;
+    const key = E.cacheKey(match, scenario) + "|" + t;
     const hit = rankCache.get(key);
     if (hit !== undefined) return hit;
     const oppTeam = E.teamKeys(match).find(k => k !== carrier.team);
@@ -4948,7 +5097,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   const sepCache = new Map();
   const SEP_R = 1.5, SEP_K = 0.5, SEP_MAX = 0.8;
   const separationAt = (match, scenario, t) => {
-    const key = match.meta.id + "|" + E.scenarioKey(scenario) + "|" + t;
+    const key = E.cacheKey(match, scenario) + "|" + t;
     const hit = sepCache.get(key);
     if (hit !== undefined) return hit;
     const pts = [];
@@ -5042,7 +5191,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     scenario = scenario || E.actualScenario(match);
     const range = E.playedRange(match);
     t = clamp(t, range.t0, range.t1);
-    const memoKey = match.meta.id + "|" + E.scenarioKey(scenario) + "|" + t;
+    const memoKey = E.cacheKey(match, scenario) + "|" + t;
     if (stateMemo && stateMemo.key === memoKey) return stateMemo.st;
     const half = E.halfOf(match, t);
     const P = E.possessionAt(match, t, scenario);
@@ -5104,8 +5253,11 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
           const last = E.stateFrozenPos(match, scenario, team, s.out, s.t);
           const p = match.teams[team].squad.find(q => q.no === s.out);
           if (!p) continue;
+          const nmOv = E.nameOverrideOf(match, scenario, team, s.out);   // 退く途中も、仮定で変えた名前のまま（#216）
           players.push({
-            team, no: s.out, name: p.name, ja: p.ja, label: p.label, pos2: p.pos,
+            team, no: s.out,
+            name: (nmOv && nmOv.name) || p.name, ja: (nmOv && (nmOv.ja || nmOv.name)) || p.ja,
+            label: (nmOv && nmOv.label) || p.label, pos2: p.pos,
             role: "OUT", slot: null,
             x: lerp(last.x, 0, u * 0.8), y: lerp(last.y, -(HALF_H + 2.5), u),
             onPitch: false, leaving: u, attrs: p.attrs, captain: false,
@@ -5119,8 +5271,11 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
           const last = E.stateFrozenPos(match, scenario, team, o.no, o.t);
           const p = match.teams[team].squad.find(q => q.no === o.no);
           if (!p) continue;
+          const nmOv = E.nameOverrideOf(match, scenario, team, o.no);    // 交代で退くときと同じ（#216）
           players.push({
-            team, no: o.no, name: p.name, ja: p.ja, label: p.label, pos2: p.pos,
+            team, no: o.no,
+            name: (nmOv && nmOv.name) || p.name, ja: (nmOv && (nmOv.ja || nmOv.name)) || p.ja,
+            label: (nmOv && nmOv.label) || p.label, pos2: p.pos,
             role: "OUT", slot: null,
             x: lerp(last.x, 0, u * 0.8), y: lerp(last.y, -(HALF_H + 2.5), u),
             onPitch: false, leaving: u, attrs: p.attrs, captain: false, dismissed: true,
@@ -5231,7 +5386,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   /* --------------------------- 走行距離・速度 --------------------------- */
   const distCache = new Map();
   E.distanceCovered = (match, scenario, team, no, t) => {
-    const key = `${E.scenarioKey(scenario)}|${team}|${no}`;
+    const key = `${E.cacheKey(match, scenario)}|${team}|${no}`;
     let arr = distCache.get(key);
     const STEP = 1;   // 最速オクターブ(3.1s)を確実にサンプル
     if (!arr) { arr = { ts: [0], ds: [0] }; distCache.set(key, arr); }
@@ -5271,6 +5426,9 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     rankCache.clear(); lineCache.clear(); sepCache.clear(); basePosCache.clear();
     htCorrCache.clear();                       // HT 修正の控えも試合 ID で引くので、一緒に消す
     stateMemo = null;
+    // シナリオの物体ごとの覚えも消す。「文字 → 番号」の表と試合の番号は消さない —
+    // 番号が変わると、番号で控えを読むだけの画面（時間軸の曲線）が空のままになる（#216）
+    worldMemo = new WeakMap(); planMemo = new WeakMap();
   };
 })();
 
@@ -5535,7 +5693,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     return out;
   };
   const latticeAt = (match, scenario, gt, opts) => {
-    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${opts.includeGK ? 1 : 0}|g${GEOM_ONLY ? 1 : 0}`;
+    const key = `${E.cacheKey(match, scenario)}|${opts.includeGK ? 1 : 0}|g${GEOM_ONLY ? 1 : 0}`;
     let m = pressLattice.get(key);
     if (!m) { m = new Map(); pressLattice.set(key, m); }
     if (m.has(gt)) return m.get(gt);
@@ -5708,7 +5866,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   /* ---- タイムライン曲線（チャンク計算・キャッシュ） ---- */
   const curveCache = new Map();
   const curveKey = (match, scenario, step, opts) =>
-    `${match.meta.id}|${E.scenarioKey(scenario)}|${step}|${opts.includeGK ? 1 : 0}|g${GEOM_ONLY ? 1 : 0}`;
+    `${E.cacheKey(match, scenario)}|${step}|${opts.includeGK ? 1 : 0}|g${GEOM_ONLY ? 1 : 0}`;
   D.curve = (match, scenario, opts = {}) => {
     scenario = scenario || E.actualScenario(match);
     const step = opts.step || 6;
@@ -5732,6 +5890,9 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     const step = opts.step || 6;
     const key = curveKey(match, scenario, step, opts);
     if (curveCache.has(key)) { onDone(curveCache.get(key)); return; }
+    // 始めの写しで最後まで計算し、始めの鍵で控える（#216）。途中で元のシナリオに結果が付いても、
+    // 前半と後半で別の世界の値が混ざらない。
+    scenario = { ...scenario };
     const range = E.playedRange(match);
     const keys = E.teamKeys(match);
     const pts = [];
@@ -6666,7 +6827,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   // 前進蓄積した格子を築き、任意時刻は2点線形補間 — スクラブ完全一致。
   const strainCache = new Map();
   const strainGrid = (match, scenario) => {
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     if (strainCache.has(key)) return strainCache.get(key);
     const pts = D.curve(match, scenario, { step: 8, includeGK: false });
     const keys = E.teamKeys(match);
@@ -6898,7 +7059,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   const mcurveCache = new Map();
   PSY.momentumCurve = (match, scenario, step = 12) => {
     scenario = scenario || E.actualScenario(match);
-    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${step}`;
+    const key = `${E.cacheKey(match, scenario)}|${step}`;
     if (mcurveCache.has(key)) return mcurveCache.get(key);
     const range = E.playedRange(match);
     const pts = [];
@@ -6959,7 +7120,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   // 全ファウル: [{t, x, y, winner:{team,no}, loser:{team,no}, score, card:null|"Y"}]
   DUEL.foulsOf = (match, scenario) => {
     scenario = scenario || E.actualScenario(match);
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     const hit = foulCache.get(key);
     if (hit) return hit;
     const N = R.noise;
@@ -7079,7 +7240,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   PHYS.summary = (match, scenario, team, no, opts = {}) => {
     scenario = scenario || E.actualScenario(match);
     const step = opts.step || PHYS.STEP;
-    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${team}|${no}|${step}`;
+    const key = `${E.cacheKey(match, scenario)}|${team}|${no}|${step}`;
     if (cache.has(key)) return cache.get(key);
     const pr = E.presenceOf(match, scenario, team, no);
     if (!pr) return null;
@@ -7110,10 +7271,11 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   PHYS.summaryAsync = (match, scenario, team, no, cb, opts = {}) => {
     scenario = scenario || E.actualScenario(match);
     const step = opts.step || PHYS.STEP;
-    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${team}|${no}|${step}`;
+    const key = `${E.cacheKey(match, scenario)}|${team}|${no}|${step}`;
     if (cache.has(key)) { cb(cache.get(key)); return; }
     const pr = E.presenceOf(match, scenario, team, no);
     if (!pr) { cb(null); return; }
+    scenario = { ...scenario };   // 始めの写しで最後まで計算し、始めの鍵で控える（#216）
     let t = pr.from + 1, vPrev = 0, sumP = 0, peakP = 0, hsr = 0, sprints = 0, peakV = 0, n = 0, eJ = 0;
     let inSprint = false;
     const chunk = () => {
@@ -7364,7 +7526,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   T.clearCaches = () => shareCache.clear();
   T.phaseShares = (match, scenario) => {
     scenario = scenario || E.actualScenario(match);
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     const hit = shareCache.get(key);
     if (hit) return hit;
     const range = E.playedRange(match);
@@ -7583,7 +7745,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   T.defenseProfile = (match, scenario, opts = {}) => {
     scenario = scenario || E.actualScenario(match);
     const step = opts.step || 90;
-    const key = match.meta.id + "|" + E.scenarioKey(scenario) + "|" + step;
+    const key = E.cacheKey(match, scenario) + "|" + step;
     if (defProfCache.has(key)) return defProfCache.get(key);
     const D = R.danger;
     const range = E.playedRange(match);
@@ -7779,7 +7941,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   OPP.iflAt = (match, scenario, t) => {
     const E = R.engine, T = R.tactics, D = R.danger;
     scenario = scenario || E.actualScenario(match);
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     let base = iflCache.get(key);
     if (!base) {
       // 8秒格子で全編を前計算（危険度曲線は既存キャッシュを再利用）
@@ -8502,12 +8664,16 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     team || match.possessionPlus || E.teamKeys(match)[0];
 
   // 結果再構成のシナリオ単位メモ（objective と score の二重計算を避ける・決定論不変）
-  const ocCache = new WeakMap();
+  // これから結果を作るための控えなので、鍵には結果を入れず、得点の足し引きの指定を入れる（#216）
+  const ocCache = new Map();
+  const OC_CACHE_MAX = 64;
   const outcomeOf = (match, scenario) => {
     if (scenario.actual) return null;
-    if (ocCache.has(scenario)) return ocCache.get(scenario);
+    const key = `${E.planCacheKey(match, scenario)}|g${D.isGeomOnly() ? 1 : 0}`;
+    if (ocCache.has(key)) return ocCache.get(key);
     const oc = SIM.outcome(match, scenario);
-    ocCache.set(scenario, oc);
+    if (ocCache.size >= OC_CACHE_MAX) ocCache.clear();
+    ocCache.set(key, oc);
     return oc;
   };
   const scoreMap = (match, scenario) => {
@@ -8964,6 +9130,8 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
       for (const s of (own(match.subsActual, team) || [])) { if (s.out === no) s.out = newNo; if (s.in === no) s.in = newNo; }
       for (const ev of (match.events || [])) if (ev.team === team && ev.no === no) ev.no = newNo;
     }
+    // 試合をその場で書き換えたので、控えの鍵に入る「試合の番号」を替える（#216）。前の名簿で作った控えは引かれなくなる
+    if (R.engine && R.engine.renewMatchNo) R.engine.renewMatchNo(match);
     return { ok: true, newNo };
   };
 
@@ -9466,7 +9634,8 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     return s;
   };
 
-  // 壁時計の「いま」を 1 回で取る（UI から毎フレーム呼ぶ想定）
+  // 壁時計の「いま」を 1 回で取る。呼ぶたびに試合と控えを作り直す（1 回 約 20ms・控えは消すまで増える）ので、
+  // 毎フレームは呼ばない
   L.stateAt = (s, wallMs) => {
     const match = L.matchOf(s);
     const t = clamp(L.tAt(s, wallMs), 0, match.time.h2.end);
@@ -11384,7 +11553,7 @@ window.addEventListener("error", (e) => {
     g.beginPath(); g.roundRect(128 - tw / 2, 96, tw, 32, 8);
     g.fillStyle = "rgba(8,12,22,0.78)"; g.fill();
     g.fillStyle = "#EAF0FB";
-    g.fillText(name, 128, 112 + 1);
+    g.fillText(name, 128, 112 + 1, 218);   // 板の内側（240 − 余白 22）に収める（長い名前は横に詰まる）
     return cv;
   };
 
@@ -11578,29 +11747,32 @@ window.addEventListener("error", (e) => {
     const txNet = canvasTex(gl, makeNetCanvas(), false);
     const txGlow = canvasTex(gl, makeGlowCanvas(), false);
 
-    // 汎用テキスト・テクスチャ（速度ラベル/選手タグ — 内容キーでキャッシュ）
+    // 汎用テキスト・テクスチャ（速度ラベル/選手タグ）。置き場所（key）ごとに 1 枚で、描いた文字（text）も鍵のうち。
+    // 文字が変わったら、前の絵を捨ててから描き直す（#216 — 名前を変えるたびに絵がたまらない）
     const textCache = new Map();
-    const textTex = (key, draw) => {
-      if (textCache.has(key)) return textCache.get(key);
+    const textTex = (key, text, draw) => {
+      const hit = textCache.get(key);
+      if (hit && hit.text === text) return hit;
+      if (hit) gl.deleteTexture(hit.tx);
       const cv = document.createElement("canvas");
       draw(cv);
-      const entry = { tx: canvasTex(gl, cv), w: cv.width, h: cv.height };
+      const entry = { text, tx: canvasTex(gl, cv), w: cv.width, h: cv.height };
       textCache.set(key, entry);
       return entry;
     };
-    // 「24 | SANO」タグ（選手毎キャッシュ）
-    const nameTagTex = (team, p) => textTex(`tag:${team}:${p.no}`, (cv) => {
+    // 「24 | SANO」タグ（選手毎キャッシュ）。name は画面の部品から渡された名前（仮定で変えた名前も出る）
+    const nameTagTex = (team, no, name) => textTex(`tag:${team}:${no}`, name, (cv) => {
       cv.width = 512; cv.height = 80;
       const g = cv.getContext("2d");
-      const surname = (p.name || "").trim().split(/\s+/).pop().toUpperCase();
+      const surname = (name || "").trim().split(/\s+/).pop().toUpperCase();
       g.font = "600 46px -apple-system, 'Helvetica Neue', sans-serif";
       g.textAlign = "center"; g.textBaseline = "middle";
       g.shadowColor = "rgba(4,8,16,0.9)"; g.shadowBlur = 10; g.shadowOffsetY = 2;
       g.fillStyle = "rgba(233,240,250,0.92)";
-      g.fillText(`${p.no} | ${surname}`, 256, 40, 500);
+      g.fillText(`${no} | ${surname}`, 256, 40, 500);
     });
     // 「18 km/h」（整数km/h × チーム色でキャッシュ — 生成は最大 ~36×2 枚）
-    const speedTagTex = (kmh, colorCss) => textTex(`spd:${kmh}:${colorCss}`, (cv) => {
+    const speedTagTex = (kmh, colorCss) => textTex(`spd:${kmh}:${colorCss}`, "", (cv) => {
       cv.width = 384; cv.height = 84;
       const g = cv.getContext("2d");
       g.textAlign = "center"; g.textBaseline = "middle";
@@ -11618,15 +11790,17 @@ window.addEventListener("error", (e) => {
     const heatCtx = heatCv.getContext("2d");
     const txHeat = canvasTex(gl, heatCv, false);
 
-    // ラベルキャッシュ
+    // ラベルキャッシュ。選手ごとに 1 枚で、名前（p.label）も鍵のうち。変わったら前の絵を捨ててから描き直す（#216）
     const labelCache = new Map();
     const labelTex = (team, p, captain) => {
       const key = `${team}:${p.no}:${captain ? 1 : 0}:${p.role === "GK" ? "gk" : "f"}`;
-      if (labelCache.has(key)) return labelCache.get(key);
+      const hit = labelCache.get(key);
+      if (hit && hit.name === p.label) return hit.tx;
+      if (hit) gl.deleteTexture(hit.tx);
       const kit = match.teams[team].kit;
       const useKit = p.role === "GK" ? { shirt: kit.gk, number: kit.gkNumber } : { shirt: kit.shirt, number: kit.number };
       const tx = canvasTex(gl, makeLabelCanvas(p.no, p.label, useKit, { captain }));
-      labelCache.set(key, tx);
+      labelCache.set(key, { name: p.label, tx });
       return tx;
     };
 
@@ -12714,7 +12888,7 @@ window.addEventListener("error", (e) => {
           const spd = speedTagTex(Math.min(L.kmh, 36), kitCss);
           const yBase = options.labels ? 3.75 : 2.9;      // 番号ラベルと重ならない高さ
           if (L.withName) {
-            const tag = nameTagTex(L.team, p);
+            const tag = nameTagTex(L.team, L.no, L.name);
             useTex(billboard(L.x, yBase + s * 0.62, -L.y, s * 2.4, s * 0.375), tag.tx, { alpha: 0.95, fog: 1e9 });
             drawMesh(mVQuad);
           }
@@ -12885,6 +13059,10 @@ window.addEventListener("error", (e) => {
   const App = (R.app = {
     match: R.data.MATCH,
     scenario: null, scenarios: [],
+    // 仮定ごとの「前に計算が終わったときの点数」（#216）。シナリオの物体で引く（題や並びの順番は変わるため）。
+    // シナリオの中には持たせない — 中身を足すと、計算の控えの鍵が変わる
+    shownScore: new WeakMap(),
+    computing: null,   // いま結果を計算している仮定（#216）。終わるまで、選手の欄の代謝は「…」で待つ
     t: 0, playing: false, speed: 12,
     options: {
       labels: true, trails: true, includeGK: false,
@@ -12967,25 +13145,36 @@ window.addEventListener("error", (e) => {
     App.scenario = sc;
     return sc;
   };
-  // シナリオ編集の共通適用: 差替→UI再構築→結果再計算
-  const refreshScenario = (nextSc) => {
+  // 選んでいるシナリオを、新しい物体に置き換える（並びの位置と、前に知らせた点数を引き継ぐ）。
+  // 使っているシナリオの中身は書き換えない — 計算の控えは、奥のほうへの書き込みに気づけない（#216）。
+  // 編集は const next = S.fork(…) で写してから next に書き、ここか refreshScenario で置き換える。
+  const replaceScenario = (nextSc) => {
     const i = App.scenarios.indexOf(App.scenario);
     if (i >= 0) App.scenarios[i] = nextSc; else App.scenarios.push(nextSc);
+    if (App.shownScore.has(App.scenario)) App.shownScore.set(nextSc, App.shownScore.get(App.scenario));
     App.scenario = nextSc;
+  };
+  // シナリオ編集の共通適用: 差替→UI再構築→結果再計算
+  const refreshScenario = (nextSc) => {
+    replaceScenario(nextSc);
     buildScenarioChips(); buildSubList(); buildRoster(); drawEditor();
     computeOutcome(nextSc);
   };
   const computeOutcome = (sc) => {
     renderOutcome("計算中");
+    App.computing = sc;   // 曲線が控えにあると下の計算はその場で終わるので、頼む前に付ける
     // 1) 正準曲線（GK除外20人）で結果を確定 → 2) 表示曲線を再計算
     ensureCurveFor(sc, { includeGK: false }, () => {
+      if (App.computing === sc) App.computing = null;   // 結果を付けずに戻るときも外す。次の計算の印は外さない
       if (App.scenario !== sc) return;
       const oc = SIM.attach(App.match, sc, { includeGK: false });
       renderOutcome();
-      // 結果が変わったら通知（初回確定時のみ）
-      if (oc && !sc.__notified && (oc.removed.length + oc.added.length > 0)) {
-        sc.__notified = true;
-        const [a, b] = teamOrder();
+      // 前に計算が終わったときの、この仮定の点数（初めてなら実試合の点数）と違うときだけ知らせる。
+      // 名前だけの編集のように、点数が同じなら出さない（#216）
+      const [a, b] = teamOrder();
+      const was = oc && (App.shownScore.get(sc) || oc.actualScore);
+      if (oc) App.shownScore.set(sc, oc.score);
+      if (oc && (oc.score[a] !== was[a] || oc.score[b] !== was[b])) {
         toast(`結果が変化 — ${App.match.teams[a].name} ${oc.score[a]}–${oc.score[b]} ${App.match.teams[b].name}（実試合 ${oc.actualScore[a]}–${oc.actualScore[b]}）`, "gold");
       }
       // outcome付与後の世界の正準曲線（PSYレイヤーが参照）+ 表示曲線
@@ -12996,8 +13185,8 @@ window.addEventListener("error", (e) => {
 
   /* ----------------------------- 曲線計算 ----------------------------- */
   const curveStore = new Map();
-  const curveKeyOf = (sc, opts) =>
-    `${App.match.meta.id}|${E.scenarioKey(sc)}|8|${opts.includeGK ? 1 : 0}`;
+  // 鍵は計算層のもの（試合・シナリオの中身すべて・刻み・GK・幾何のみモード）をそのまま使う（#216）
+  const curveKeyOf = (sc, opts) => D.curveKeyOf(App.match, sc, 8, opts);
 
   /* Web Worker オフロード（#38）: core script タグ（DOM非依存の計算層）のテキストから
      Blob Worker を生成し、危険度曲線をメインスレッド外で計算する。
@@ -13060,15 +13249,18 @@ self.onmessage = (e) => {
     }
   };
 
-  const ensureCurveFor = (sc, opts, cb) => {
-    const key = curveKeyOf(sc, opts);
+  const ensureCurveFor = (scenario, opts, cb) => {
+    const key = curveKeyOf(scenario, opts);
     if (curveStore.has(key)) { cb && cb(); return; }
+    // 始めの試合と始めの写しで最後まで計算し、始めの鍵で控える（#216）。計算役の答えを待つ間に
+    // 結果が付いたり、試合が差し替わったりしても、別の世界の曲線をこの鍵に入れない。
+    const match = App.match, sc = { ...scenario };
     const finish = (pts) => {
       curveStore.set(key, pts);
       $("#curveStatus").textContent = "";
       cb && cb();
     };
-    const fallback = () => D.curveAsync(App.match, sc, { step: 8, includeGK: opts.includeGK },
+    const fallback = () => D.curveAsync(match, sc, { step: 8, includeGK: opts.includeGK },
       (p) => { $("#curveStatus").textContent = `D²曲線 ${Math.round(p * 100)}%`; },
       finish);
     $("#curveStatus").textContent = "D²曲線 計算中…";
@@ -13079,7 +13271,7 @@ self.onmessage = (e) => {
     const once = (fn) => (arg) => { if (done) return; done = true; fn(arg); };
     const finishOnce = once(finish);
     const fallbackOnce = once(fallback);
-    const sent = workerCurve(App.match, sc, { step: 8, includeGK: opts.includeGK },
+    const sent = workerCurve(match, sc, { step: 8, includeGK: opts.includeGK },
       (pts) => { if (pts) finishOnce(pts); else fallbackOnce(); });
     if (!sent) { fallbackOnce(); return; }
     setTimeout(() => fallbackOnce(), 2500);
@@ -13316,22 +13508,27 @@ self.onmessage = (e) => {
     });
     if (!r.ok) { toast(r.error, "error"); return; }
     const newNo = r.newNo;
-    if (newNo !== oldNo) {
-      // scenario 級上書き・交代の参照も再マップ（golden安全: 未較正試合のみ）
-      const sc = App.scenario;
-      if (sc) {
+    // 選んでいる仮定も新しい物体に置き換える（#216）。順番は「写す → 書く → 置き換える → 控えを消す → 計算を 1 回」。
+    // refreshScenario は使わない（控えを消す前の曲線で、計算が 1 回余分に走る）。前の計算が途中なら、その結果は捨てられる。
+    if (isSim()) {
+      const next = S.fork(App.match, App.scenario);
+      if (newNo !== oldNo) {
+        // scenario 級上書き・交代の参照も再マップ（golden安全: 未較正試合のみ）
         for (const key of ["attrOverrides", "nameOverrides"]) {
-          const o = sc[key];
-          if (o && o[team] && o[team][oldNo] != null) { o[team][newNo] = o[team][oldNo]; delete o[team][oldNo]; }
+          if (next[key]?.[team]?.[oldNo] != null) { next[key][team][newNo] = next[key][team][oldNo]; delete next[key][team][oldNo]; }
         }
-        for (const s of (sc.subs?.[team] || [])) { if (s.out === oldNo) s.out = newNo; if (s.in === oldNo) s.in = newNo; }
+        const swap = (no) => (no === oldNo ? newNo : no);
+        next.subs[team] = next.subs[team].map((s) => ({ ...s, out: swap(s.out), in: swap(s.in) }));
       }
+      replaceScenario(next);
+    }
+    if (newNo !== oldNo) {
       if (App.selected && App.selected.team === team && App.selected.no === oldNo) App.selected.no = newNo;
       if (App.pickOut && App.pickOut.team === team && App.pickOut.no === oldNo) App.pickOut.no = newNo;
       if (App.pickIn && App.pickIn.team === team && App.pickIn.no === oldNo) App.pickIn.no = newNo;
     }
     // 背番号・ポジション（GKスワップ含む）・名前はXI/識別/属性に影響 → 全キャッシュを更新
-    dropEngineCaches(); curveStore.clear();
+    dropEngineCaches(); curveStore.clear(); trailCache.clear();
     rosterEdit = null;
     buildStatic();
     drawEditor();
@@ -14099,15 +14296,6 @@ self.onmessage = (e) => {
       .map(([k, v]) => markup`<div class="attr"><span>${k}</span><div class="track"><div class="fill" style="width:${cssNum(v, "%")};background:${seriesCss(team)}"></div></div><span class="num">${v}</span></div>`)}`, "inspattrs");
     $("#inspector").classList.add("open");
     updateInspector(true);
-    // 代謝負荷サマリ（#21 physio — チャンク計算・キャッシュ命中時は即時）
-    $("#inspMet").textContent = "…";
-    $("#inspSpr").textContent = "…";
-    PHYS.summaryAsync(App.match, activeScenario(), team, no, (s) => {
-      if (!App.selected || App.selected.team !== team || App.selected.no !== no) return;
-      if (!s) { $("#inspMet").textContent = "—"; $("#inspSpr").textContent = "—"; return; }
-      $("#inspMet").textContent = `${s.avgP.toFixed(1)} W/kg · ${Math.round(s.loadKJ)} kJ/kg`;
-      $("#inspSpr").textContent = `${s.sprints}回 / ${Math.round(s.hsr)}m`;
-    });
   };
   // #89: 能力値・名前の編集（シナリオ級上書き → 結果再計算）
   const ATTR_KEYS = [["pac","速度"],["sta","持久"],["def","守備"],["att","攻撃"],["tec","技術"],["aer","空中"]];
@@ -14142,20 +14330,22 @@ self.onmessage = (e) => {
         const chk = R.inputs.bundle(JSON.parse(SCN.serializeBundle(App.match, probe, null)));
         if (!chk.ok) { toast("⚠ この名前は使えません: " + errText(chk.errors), "error"); return; }
       }
-      const sc = forkIfActual();
+      const next = S.fork(App.match, forkIfActual());   // 使っている物体へは書かず、写しに書く（#216）
       const ov = {};
       $("#inspEditForm").querySelectorAll("input[type=range]").forEach(r => ov[r.dataset.attr] = +r.value);
-      (sc.attrOverrides ??= {})[sel.team] ??= {}; sc.attrOverrides[sel.team][sel.no] = ov;
-      if (nameOv) { (sc.nameOverrides ??= {})[sel.team] ??= {}; sc.nameOverrides[sel.team][sel.no] = nameOv; }
-      refreshScenario(sc);
+      (next.attrOverrides ??= {})[sel.team] ??= {}; next.attrOverrides[sel.team][sel.no] = ov;
+      if (nameOv) { (next.nameOverrides ??= {})[sel.team] ??= {}; next.nameOverrides[sel.team][sel.no] = nameOv; }
+      refreshScenario(next);
       $("#inspEditForm").style.display = "none";
       selectPlayer(sel.team, sel.no);
     };
     $("#edReset").onclick = () => {
-      const sc = App.scenario;
-      if (sc && sc.attrOverrides && sc.attrOverrides[sel.team]) delete sc.attrOverrides[sel.team][sel.no];
-      if (sc && sc.nameOverrides && sc.nameOverrides[sel.team]) delete sc.nameOverrides[sel.team][sel.no];
-      if (sc) refreshScenario(sc);
+      if (App.scenario) {
+        const next = S.fork(App.match, App.scenario);   // 適用と同じく、写しから消す（#216）
+        if (next.attrOverrides && next.attrOverrides[sel.team]) delete next.attrOverrides[sel.team][sel.no];
+        if (next.nameOverrides && next.nameOverrides[sel.team]) delete next.nameOverrides[sel.team][sel.no];
+        refreshScenario(next);
+      }
       $("#inspEditForm").style.display = "none";
       selectPlayer(sel.team, sel.no);
     };
@@ -14180,6 +14370,7 @@ self.onmessage = (e) => {
   $("#inspClose").onclick = () => { App.selected = null; $("#inspector").classList.remove("open"); $("#inspEditForm").style.display = "none"; buildRoster(); };
 
   let lastInspect = 0;
+  let metAsked = null;   // 代謝の計算を最後に頼んだ「世界と選手」の鍵（#216）
   const updateInspector = (force) => {
     if (!App.selected) return;
     if (!force && performance.now() - lastInspect < 500) return;
@@ -14203,10 +14394,25 @@ self.onmessage = (e) => {
     $("#inspAr").textContent = ps ? Math.round(ps.ar) : "—";
     $("#inspMf").textContent = ps ? Math.round(ps.mf) + "%" : "—";
     $("#inspHrv").textContent = ps ? Math.round(ps.hrv) + "%" : "—";
+    // 代謝負荷サマリ（#21 physio — チャンク計算・キャッシュ命中時は即時）。頼むのも書くのも、ここだけ（#216）。
+    // 世界か選手が変わったときだけ計算し直す。実試合は null で引く（E.actualScenario は呼ぶたびに新しい物体になる）
+    const putMet = (met, spr) => { $("#inspMet").textContent = met; $("#inspSpr").textContent = spr; };
+    const metKey = () => App.selected && `${E.cacheKey(App.match, isSim() ? App.scenario : null)}|${App.selected.team}|${App.selected.no}`;
+    if (App.computing && App.computing === App.scenario) { metAsked = null; putMet("…", "…"); return; }   // 結果が付く前の世界では計算しない
+    const key = metKey();
+    if (key === metAsked || !$("#inspector").classList.contains("open")) return;
+    metAsked = key;   // 控えにあると答えはその場で返るので、頼む前に覚える
+    putMet("…", "…");
+    PHYS.summaryAsync(App.match, activeScenario(), team, no, (s) => {
+      // 待つ間に世界か選手が変わっていたら捨てる。同じ所へ戻ったときに頼み直せるように、覚えた鍵も空にする
+      if (key !== metAsked || key !== metKey()) { if (key === metAsked) metAsked = null; return; }
+      if (!s) { putMet("—", "—"); return; }
+      putMet(`${s.avgP.toFixed(1)} W/kg · ${Math.round(s.loadKJ)} kJ/kg`, `${s.sprints}回 / ${Math.round(s.hsr)}m`);
+    });
   };
 
   /* ----------------------------- タイムライン ----------------------------- */
-  const trailCache = new Map();   // 軌跡メモ（キーにscenarioKeyを含むため明示無効化は不要）
+  const trailCache = new Map();   // 軌跡メモ（鍵は E.cacheKey。試合の差し替えと名簿の編集では、使わなくなるので消す）
   let tlLastSig = null;           // 再描画スキップ用（停止中に毎フレーム描かない）
   const fitTimeline = () => {
     const cv = $("#tlCanvas");
@@ -14258,7 +14464,7 @@ self.onmessage = (e) => {
     if (!tlCtx) return;
     // 内容が変わらないフレームは描かない（停止中のCPU/GPU節約）
     const sc0 = activeScenario();
-    const sig = `${App.t.toFixed(2)}|${App.match.meta.id}|${E.scenarioKey(sc0)}|` +
+    const sig = `${App.t.toFixed(2)}|${E.cacheKey(App.match, sc0)}|` +
       `${actualCurve() ? 1 : 0}${activeCurve() ? 1 : 0}`;
     if (sig === tlLastSig) return;
     tlLastSig = sig;
@@ -15809,7 +16015,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     App.lastPsy = null; App.lastPsySel = null; App.hotZone = null;
     App.speedMap.clear(); App.sprintSet.clear();
     App.zoneView = "BOTH";
-    dropEngineCaches(); curveStore.clear();
+    dropEngineCaches(); curveStore.clear(); trailCache.clear();
     App.tackle = null;
     renderer.setMatch(m);
     App.rosterTab = teamOrder()[1] || teamOrder()[0];
@@ -16294,7 +16500,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     let ballTrail = null, playerTrail = null;
     if (App.options.trails) {
       // 軌跡は0.42s/0.62s格子に量子化してメモ化 — 毎フレームの純関数再評価を排除
-      const sk = E.scenarioKey(sc) + "|" + App.match.meta.id;
+      const sk = E.cacheKey(App.match, sc);
       if (trailCache.size > 30000) trailCache.clear();
       ballTrail = [];
       for (let i = 16; i >= 1; i--) {

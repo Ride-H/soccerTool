@@ -33,7 +33,7 @@
   PHYS.summary = (match, scenario, team, no, opts = {}) => {
     scenario = scenario || E.actualScenario(match);
     const step = opts.step || PHYS.STEP;
-    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${team}|${no}|${step}`;
+    const key = `${E.cacheKey(match, scenario)}|${team}|${no}|${step}`;
     if (cache.has(key)) return cache.get(key);
     const pr = E.presenceOf(match, scenario, team, no);
     if (!pr) return null;
@@ -64,10 +64,11 @@
   PHYS.summaryAsync = (match, scenario, team, no, cb, opts = {}) => {
     scenario = scenario || E.actualScenario(match);
     const step = opts.step || PHYS.STEP;
-    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${team}|${no}|${step}`;
+    const key = `${E.cacheKey(match, scenario)}|${team}|${no}|${step}`;
     if (cache.has(key)) { cb(cache.get(key)); return; }
     const pr = E.presenceOf(match, scenario, team, no);
     if (!pr) { cb(null); return; }
+    scenario = { ...scenario };   // 始めの写しで最後まで計算し、始めの鍵で控える（#216）
     let t = pr.from + 1, vPrev = 0, sumP = 0, peakP = 0, hsr = 0, sprints = 0, peakV = 0, n = 0, eJ = 0;
     let inSprint = false;
     const chunk = () => {

@@ -282,6 +282,8 @@
       for (const s of (own(match.subsActual, team) || [])) { if (s.out === no) s.out = newNo; if (s.in === no) s.in = newNo; }
       for (const ev of (match.events || [])) if (ev.team === team && ev.no === no) ev.no = newNo;
     }
+    // 試合をその場で書き換えたので、控えの鍵に入る「試合の番号」を替える（#216）。前の名簿で作った控えは引かれなくなる
+    if (R.engine && R.engine.renewMatchNo) R.engine.renewMatchNo(match);
     return { ok: true, newNo };
   };
 

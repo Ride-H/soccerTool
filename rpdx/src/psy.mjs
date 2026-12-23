@@ -108,7 +108,7 @@
   // 前進蓄積した格子を築き、任意時刻は2点線形補間 — スクラブ完全一致。
   const strainCache = new Map();
   const strainGrid = (match, scenario) => {
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     if (strainCache.has(key)) return strainCache.get(key);
     const pts = D.curve(match, scenario, { step: 8, includeGK: false });
     const keys = E.teamKeys(match);
@@ -340,7 +340,7 @@
   const mcurveCache = new Map();
   PSY.momentumCurve = (match, scenario, step = 12) => {
     scenario = scenario || E.actualScenario(match);
-    const key = `${match.meta.id}|${E.scenarioKey(scenario)}|${step}`;
+    const key = `${E.cacheKey(match, scenario)}|${step}`;
     if (mcurveCache.has(key)) return mcurveCache.get(key);
     const range = E.playedRange(match);
     const pts = [];

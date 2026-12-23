@@ -13,7 +13,7 @@
 
 | ID | 区分 | 約束 | 状態 | 検証手段 |
 |---|---|---|---|---|
-| DET-01 | engine | 純関数 f(t): どの時刻を叩いても同一世界（スクラブ・ジャンプ・順序非依存） | 担保 | engine.test.mjs 「決定論: 同一時刻の二重評価が完全一致」<br>property.test.mjs 「生成シナリオ空間で決定論」<br>property.test.mjs 「スクラブ順序非依存」 |
+| DET-01 | engine | 純関数 f(t): どの時刻を叩いても同一世界（スクラブ・ジャンプ・順序非依存） | 担保 | engine.test.mjs 「決定論: 同一時刻の二重評価が完全一致」<br>property.test.mjs 「生成シナリオ空間で決定論」<br>property.test.mjs 「スクラブ順序非依存」<br>cachekey.test.mjs 「結果が付く前に描いた時刻を、付いたあとに描き直しても、別に作った世界と同じ位置」<br>cachekey-exit.test.mjs 「中身が同じ別の物体で幾何のみモードを替えても、前のモードの結果が出ない」<br>cachekey-app.test.mjs 「短い印が同じになる別の編集でも、曲線が混ざらない」 |
 | DET-02 | engine | 乱数を使わない（描画層に Math.random を残さない・位相とテクスチャはシード化） | 担保 | visualgate.test.mjs 「決定論契約: 描画層（app/*.mjs）に Math.random を残さない」<br>visualgate.test.mjs 「決定論契約: 位相・テクスチャがシード化されている」 |
 | DET-03 | engine | 世界状態ダイジェストが golden と一致（意図しない挙動変化の検出） | 担保 | golden.test.mjs 「golden: 世界状態ダイジェストがスナップショットと一致」 |
 | PHY-01 | engine | 選手の速度上限 ≤9.9m/s を構成的に保証 | 担保 | engine.test.mjs 「速度上限: 全選手 9.9m/s 以下」<br>property.test.mjs 「生成シナリオ空間で速度上限」 |

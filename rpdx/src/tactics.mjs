@@ -50,7 +50,7 @@
   T.clearCaches = () => shareCache.clear();
   T.phaseShares = (match, scenario) => {
     scenario = scenario || E.actualScenario(match);
-    const key = match.meta.id + "|" + E.scenarioKey(scenario);
+    const key = E.cacheKey(match, scenario);
     const hit = shareCache.get(key);
     if (hit) return hit;
     const range = E.playedRange(match);
@@ -269,7 +269,7 @@
   T.defenseProfile = (match, scenario, opts = {}) => {
     scenario = scenario || E.actualScenario(match);
     const step = opts.step || 90;
-    const key = match.meta.id + "|" + E.scenarioKey(scenario) + "|" + step;
+    const key = E.cacheKey(match, scenario) + "|" + step;
     if (defProfCache.has(key)) return defProfCache.get(key);
     const D = R.danger;
     const range = E.playedRange(match);

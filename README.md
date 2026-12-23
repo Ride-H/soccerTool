@@ -52,7 +52,7 @@ open dist/rpdx.html        # ブラウザで開くだけ（オフライン動作
 
 ```bash
 node rpdx/build.mjs                 # → dist/rpdx.html（配布用単一ファイル）
-node --test rpdx/test/*.test.mjs    # 552テスト（…品質ティア/滑らかさ守衛・視覚回帰契約・スキンドメッシュ骨格/ポーズ/造形・フットIK/スケーティング解消/注視・頂点AO・材質差別化・ポストプロセス・共有コアの部品/行列/歩容・UI 側 API・シナリオ編集の取り消し）
+node --test rpdx/test/*.test.mjs    # 全テスト（…品質ティア/滑らかさ守衛・視覚回帰契約・スキンドメッシュ骨格/ポーズ/造形・フットIK/スケーティング解消/注視・頂点AO・材質差別化・ポストプロセス・共有コアの部品/行列/歩容・UI 側 API・シナリオ編集の取り消し）
 bash rpdx/tools/coverage.sh         # カバレッジ門（ロジック層 行99%/分岐90%/関数98% 未満で失敗）
 node rpdx/tools/trace.mjs           # 要件↔検証手段の対応（docs/REQUIREMENTS.md・漏れと腐りを検出）
 node rpdx/tools/replay-eval.mjs     # リプレイ評価（全試合を時間軸で走査・新規の破綻で失敗）
@@ -560,9 +560,9 @@ API: `RPDX.generic.createMatch(cfg)`（`rpdx/src/generic.mjs`）。
 rpdx/src/    noise / formations / data_match*(検証済データ×2) / engine / danger / subs / sim /
              psy / duel / physio / filter / uq / tactics / opponent / scenlib / policy / layers / generic
 rpdx/app/    render3d(自作WebGL2・人型/粒子/半透明) / ui / app.css / index.template.html
-rpdx/test/   427テスト（engine / danger / data / subs / sim / lineup / generic / psy / packs /
+rpdx/test/   テスト一式（engine / danger / data / subs / sim / lineup / generic / psy / packs /
              argegy / esparg / binding / insight / chain / realism / modules / ballphysics / gk / offsideline /
-             pressing / golden / oracle / property / shape）
+             pressing / golden / oracle / property / shape ほか）
 rpdx/tools/  batch.mjs（バッチ・シミュレーションCLI）/ bench.mjs（ベンチマーク）/ shape-probe.mjs（チーム形状の妥当性計測 — `node rpdx/tools/shape-probe.mjs`）
 docs/        MATCH_PACKS.md（試合追加手順書）/ RESPONSIBLE_ANALYSIS.md（責任ある解析表現ガイドライン）
 dist/        rpdx.html（配布用単一ファイル・ビルド生成物）

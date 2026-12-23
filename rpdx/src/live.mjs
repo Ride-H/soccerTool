@@ -478,7 +478,8 @@
     return s;
   };
 
-  // 壁時計の「いま」を 1 回で取る（UI から毎フレーム呼ぶ想定）
+  // 壁時計の「いま」を 1 回で取る。呼ぶたびに試合と控えを作り直す（1 回 約 20ms・控えは消すまで増える）ので、
+  // 毎フレームは呼ばない
   L.stateAt = (s, wallMs) => {
     const match = L.matchOf(s);
     const t = clamp(L.tAt(s, wallMs), 0, match.time.h2.end);

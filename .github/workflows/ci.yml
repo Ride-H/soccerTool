@@ -43,10 +43,10 @@ jobs:
           unzip -q /tmp/cft.zip -d /tmp/cft
           echo "CHROME_BIN=/tmp/cft/chrome-linux64/chrome" >> "$GITHUB_ENV"
       # 外から来た文字の表示の試験（SEC-01・SEC-02）。出すのは構成ごとの件数と合否だけ。
-      # Chrome が見つからなければ失敗にする（飛ばさない）。上限 30 分: 手元の全体は約 7 分、ページの CPU を 4 倍遅くした回で約 20 分。
-      # 中の上限（待ち・手順・起動）は sec-probe.mjs の SLACK_DEFAULT でまとめて広げる。最初の CI の所要時間を見て決め直す
+      # Chrome が見つからなければ失敗にする（飛ばさない）。上限 45 分: 手元の全体は約 9 分。CI は、長い回で手元の約 3 倍かかる。36 分（上限の 8 割）を超える回が出たら、この上限を決め直す
+      # 中の上限（待ち・手順・起動）は sec-probe.mjs の SLACK_DEFAULT でまとめて広げる
       - name: Browser display check
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: node rpdx/tools/sec-probe.mjs
       - name: Visual regression smoke (#153)
         run: node rpdx/test/visual/smoke.mjs
