@@ -79,6 +79,26 @@
     return k;
   };
 
+  // ピリオドの時刻（#222）。ライブの記録（live.mjs）も同じ部品で時刻を決める。値は前と同じ。
+  G.timeOf = (cfg) => {
+    const h1Added = cfg.added1 ?? 2, h2Added = cfg.added2 ?? 5;
+    const time = {
+      h1: { start: 0, end: 2700 + h1Added * 60, clock0: 0, added: h1Added },
+      h2: { start: 2700 + h1Added * 60, end: 2700 + h1Added * 60 + 2700 + h2Added * 60, clock0: 2700, added: h2Added },
+    };
+    // #202 延長（15 分ハーフ）。エンジン側は #141 で h3/h4 に一般対応済みなので、
+    // ここで作れば clockAt（105+X / 120+X）・playedRange・タイムラインがそのまま動く。
+    // 未指定なら従来と完全に同じ（キーごと生えない）。
+    if (cfg.extra) {
+      const a3 = cfg.added3 ?? 1, a4 = cfg.added4 ?? 2;
+      const h3s = time.h2.end;
+      const h3e = h3s + 900 + a3 * 60;
+      time.h3 = { start: h3s, end: h3e, clock0: 5400, added: a3 };
+      time.h4 = { start: h3e, end: h3e + 900 + a4 * 60, clock0: 6300, added: a4 };
+    }
+    return time;
+  };
+
   G.createMatch = (cfg) => {
     // SEC-01: 外から来た試合定義は、形を確かめてから使う（URL・ファイル・貼り付け・端末内の保存）。
     // 確かめる部品が無いときも通さない。
@@ -110,21 +130,7 @@
     const B = mk("away", cfg.away, "#4FA3FF");
     const kA = A.code, kB = B.code;
 
-    const h1Added = cfg.added1 ?? 2, h2Added = cfg.added2 ?? 5;
-    const time = {
-      h1: { start: 0, end: 2700 + h1Added * 60, clock0: 0, added: h1Added },
-      h2: { start: 2700 + h1Added * 60, end: 2700 + h1Added * 60 + 2700 + h2Added * 60, clock0: 2700, added: h2Added },
-    };
-    // #202 延長（15 分ハーフ）。エンジン側は #141 で h3/h4 に一般対応済みなので、
-    // ここで作れば clockAt（105+X / 120+X）・playedRange・タイムラインがそのまま動く。
-    // 未指定なら従来と完全に同じ（キーごと生えない）。
-    if (cfg.extra) {
-      const a3 = cfg.added3 ?? 1, a4 = cfg.added4 ?? 2;
-      const h3s = time.h2.end;
-      const h3e = h3s + 900 + a3 * 60;
-      time.h3 = { start: h3s, end: h3e, clock0: 5400, added: a3 };
-      time.h4 = { start: h3e, end: h3e + 900 + a4 * 60, clock0: 6300, added: a4 };
-    }
+    const time = G.timeOf(cfg);
     const H2 = time.h2.start;
 
     const sA = teamStrength(A), sB = teamStrength(B);
@@ -174,7 +180,16 @@
       }
       possessionKP.push([time.h2.end, bias * 0.35]);
       possessionKP.sort((a, b) => a[0] - b[0]);
-      events.push({ t: time.h2.end, type: "fulltime", label: "試合終了" });
+      // #222 延長つきの自作の試合: 延長の 2 つの開始の印と中央の球を足し、終わりの印を最後のピリオドの終わりに置く。
+      // 球の点か流れの点を自分で渡した試合と、延長なしの試合は、前のまま。
+      if (time.h3 && !cfg.ballAnchors && !cfg.possessionKP) {
+        events.push({ t: time.h3.start, type: "halftime", label: "後半終了 — 延長へ" },
+          { t: time.h3.start, type: "kickoff", team: kA, label: "延長前半開始" },
+          { t: time.h4.start, type: "halftime", label: "延長前半終了" },
+          { t: time.h4.start, type: "kickoff", team: kB, label: "延長後半開始" },
+          { t: time.h4.end, type: "fulltime", label: "試合終了" });
+        ballAnchors.push({ t: time.h3.start, x: 0, y: 0, hold: 6 }, { t: time.h4.start, x: 0, y: 0, hold: 6 });
+      } else events.push({ t: time.h2.end, type: "fulltime", label: "試合終了" });
     }
 
     const score = { [kA]: 0, [kB]: 0 };

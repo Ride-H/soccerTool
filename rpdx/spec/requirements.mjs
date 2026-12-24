@@ -367,21 +367,28 @@ export const REQUIREMENTS = [
   },
   {
     id: "LIVE-02", area: "engine", status: "held",
-    text: "入力（得点・シュート・CK・交代）が世界と解釈レイヤーへ反映される・直前の入力を取り消せる",
+    text: "入力（得点・シュート・CK・交代）が世界と解釈レイヤーへ反映される・試合の中でいちばん後の記録を 1 つずつ取り消せる",
     source: "指摘 2026-07-31",
     checks: [
       { kind: "test", file: "live.test.mjs", name: "反映: 入力した得点はスコア・イベント・危険度に効く" },
       { kind: "test", file: "live.test.mjs", name: "交代: 入力した交代が名簿へ反映される" },
       { kind: "test", file: "live.test.mjs", name: "入力: イベントと交代は時刻順に保たれ" },
+      { kind: "test", file: "live222.test.mjs" },
+      { kind: "test", file: "live222-order.test.mjs", name: "同じ時刻の交代 2 つ（a→b・b→c）は、入れた順に当てる" },
     ],
+    note: "取り消すのは、最後に入れた記録とは限らない。延長のある試合では「ピリオド、収めたあとの時刻」の順でいちばん後のもの（#222）",
   },
   {
     id: "LIVE-03", area: "engine", status: "held",
-    text: "ライブでイベントを入力しても、既に見た過去（入力時刻 − PRE_ROLL より前）の軌道が 1mm も変わらない",
+    text: "ライブで出来事を入力しても、既に見た過去（入力時刻 − PRE_ROLL より前）の軌道を変えない（前後半では、コーナーのあとに次の出来事を入れると守れないことがある。#242）",
     source: "issue#177",
-    checks: [{ kind: "test", file: "live.test.mjs", name: "因果: 入力しても PRE_ROLL 秒より前の世界は 1mm も変わらない" }],
+    checks: [
+      { kind: "test", file: "live.test.mjs", name: "因果: 入力しても PRE_ROLL 秒より前の世界は 1mm も変わらない" },
+      { kind: "test", file: "live222-past.test.mjs", name: "あとから足しても、60 秒より前は変わらない" },
+    ],
     note: "チェーンの抽選シードを「その時刻までに起きたこと」だけから作る。収録パックは較正済みの成果物なので"
-      + "従来のシナリオ全体ハッシュのまま（世界は bit 不変・golden 安全）",
+      + "従来のシナリオ全体ハッシュのまま（世界は bit 不変・golden 安全）"
+      + "。延長（#222）は、出来事の影響をピリオドの中で閉じ、あとから足しても前の点が動かない形で作る（測った範囲で変わった組は 0。計算の上では、まれに 2 秒ほど足りないことがありうる）",
   },
 
   {
@@ -398,9 +405,12 @@ export const REQUIREMENTS = [
   },
   {
     id: "LIVE-06", area: "ux", status: "held",
-    text: "得点・シュート・CK・交代・カードをその場で入力でき、直前の入力を取り消せる",
+    text: "得点・シュート・CK・交代・カードをその場で入力でき、試合の中でいちばん後の記録を取り消せる（何を消したかが画面に出る）",
     source: "issue#180",
-    checks: [{ kind: "test", file: "liveui.test.mjs", name: "イベント入力と取り消し" }],
+    checks: [
+      { kind: "test", file: "liveui.test.mjs", name: "イベント入力と取り消し" },
+      { kind: "test", file: "live222-ui.test.mjs", name: "取り消しの知らせに、消えた記録の種類・チーム・時刻が出る" },
+    ],
   },
   {
     id: "LIVE-07", area: "ux", status: "held",
@@ -566,17 +576,20 @@ export const REQUIREMENTS = [
   },
   {
     id: "UX-09", area: "ux", status: "held", issue: 202,
-    text: "自作の試合で延長戦を行える（後半終了で選び、延長前半・延長後半へ進む）",
+    text: "自作の試合で延長戦を行える（後半終了で選び、延長前半・延長後半へ進む）。ライブの延長で入れた出来事は、時計どおりの時刻・「分」・攻める向きで記録される",
     source: "issue#202",
     checks: [
       { kind: "test", file: "live.test.mjs", name: "延長: 未指定なら従来どおり" },
       { kind: "test", file: "live.test.mjs", name: "延長: 後半終了で止まり、延長前半・延長後半へ順に進む" },
       { kind: "test", file: "live.test.mjs", name: "延長: 途中で延長を足しても記録が失われず" },
       { kind: "test", file: "bundle.test.mjs", name: "バンドル: 延長の有無と延長の AT が往復する" },
+      { kind: "test", file: "live222.test.mjs" },
+      { kind: "test", file: "live222-order.test.mjs", name: "延長を選ぶ前と後で、後半の終わりの 60 秒より前が変わらない" },
     ],
     note: "エンジンは #141 で h3/h4 に一般対応済みだったので、生成経路とピリオド進行だけを足した。"
       + "#183 のハーフタイム処理（h2 専用）を、どのピリオド境界でも効く形へ一般化。"
-      + "復帰時に開始済みピリオドの印を引き継がないと、同じ区切りで何度も止まる",
+      + "復帰時に開始済みピリオドの印を引き継がないと、同じ区切りで何度も止まる"
+      + "。#222: 記録にピリオドの印を持たせ、延長の記録がすべて 90:00 に入る不具合を直した。延長を選ぶと、後半の最後の約 60 秒の動きと「分」の書き方は変わる",
   },
   {
     id: "UX-10", area: "ux", status: "held", issue: 203,

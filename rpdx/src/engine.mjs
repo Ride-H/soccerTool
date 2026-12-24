@@ -61,6 +61,36 @@
     }
     return { half: h, clock, disp };
   };
+  /* ---- ライブの延長つきの試合の、ピリオドの区切り（#222） ----
+     ライブで入力した出来事の影響を、そのピリオドの中に閉じる（あとから足した出来事で、前のピリオドが変わらないように）。
+     区切りは、後半の終わりと延長前半の終わり。延長後半の終わり（試合の終わり）では切らない。
+     収録した試合・延長の無いライブ・自作の試合では、何も切らない（liveX が null）。 */
+  const liveX = (match) => (match.meta.live && match.time.h3 && match.time.h4 ? match.time : null);
+  // 時刻 te の出来事が効いてよい範囲 [lo, hi)
+  const spanLo = (T, te) => (te < T.h3.start ? -Infinity : te < T.h4.start ? T.h3.start : T.h4.start);
+  const spanHi = (T, te) => (te < T.h3.start ? T.h3.start : te < T.h4.start ? T.h4.start : Infinity);
+  // 終わりちょうど・過ぎて入れた記録を、ピリオドの終わりの何秒前に置くか（live.mjs の置き方と、交代を当てる順で、同じ数を使う）
+  E.PLACE_BACK = 1;
+  // 作りの時刻: 後半の終わりちょうど・過ぎて入れた本編の記録（印 atEnd。終わりの 1 秒前に置いてある）は、後半の終わりちょうど。
+  // 読むのは、持たせる幅の始まりと、コーナーの集まりの中心と乱数だけ（延長を選んだだけで、終わりの 60 秒より前が変わらないように）。
+  // ピリオドを決める所（切る範囲・効き目・向き・時計）には渡さない（後半の終わりちょうどは、延長前半の 0 秒と読まれる）
+  const madeAt = (match, ev) => { const T = liveX(match); return T && ev.t < T.h3.start ? T.h2.end : ev.t; };
+  // 時刻 te の出来事の効き目に、時刻 t で掛ける値（試験からも読む）。同じピリオドの中は 1・ほかのピリオドでは 0。
+  // fade を付けると、区切りの 3 秒前から 0 へ下げる（一度に切ると、選手が跳ぶ）
+  E.cutGain = (match, te, t, fade) => {
+    const T = liveX(match);
+    if (!T) return 1;
+    const hi = spanHi(T, te);
+    if (t < spanLo(T, te) || t >= hi) return 0;
+    return fade && hi - t < 3 ? N.smooth((hi - t) / 3) : 1;
+  };
+  // 流れの勢い（2 秒前と 2 秒後の差）。ライブの延長つきの試合では、同じピリオドの中の値だけを使う
+  E.trendAt = (match, t) => {
+    const T = liveX(match);
+    let a = t - 2, b = t + 2;
+    if (T) { a = Math.max(a, spanLo(T, t)); b = Math.min(b, spanHi(T, t)); }
+    return (N.spline(match.possessionKP, b)[0] - N.spline(match.possessionKP, a)[0]) / 4;
+  };
   E.teamKeys = (match) => Object.keys(match.teams);
   E.oppOf = (match, team) => E.teamKeys(match).find(k => k !== team);
 
@@ -434,10 +464,14 @@
     // の順で処理していたため、退場より後の交代が退場時の再割当の入力を変え、
     // 交代のたびにピッチ上の 10 人が総入れ替わりして瞬間移動していた。
     // 時刻順に畳み込めば、退場後の交代は「退いた選手のスロットへ入る」ただのスワップになる。
+    // #222 ライブの延長つきの試合で、後半の終わりの 1 秒前（過ぎた記録を置く所）以後の、時刻が同じ交代どうしは、
+    // 交代の一覧の並びのとおりに当てる（区切りで a→b・b→c と続けて入れても、両方が効くように。交代の検査と同じ順）。
+    // それより前の交代と、ほかの試合は、前の順のまま
+    const LX = liveX(match), same = LX ? LX.h2.end - E.PLACE_BACK : Infinity;
     const timeline = [
       ...(scenario.subs[team] || []).map((s) => ({ t: s.t, kind: "sub", s })),
       ...E.outagesOf(match, scenario, team).map((o) => ({ t: o.t, kind: "outage", o })),
-    ].sort((a, b) => a.t - b.t || (a.kind === "sub" ? -1 : 1));   // 同時刻は交代を先に畳む
+    ].sort((a, b) => a.t - b.t || (a.t >= same && a.kind === "sub" && b.kind === "sub" ? 0 : a.kind === "sub" ? -1 : 1));   // 同時刻は交代を先に畳む
     for (const ev of timeline) {
       if (ev.t > t) break;
       if (ev.kind === "sub") {
@@ -548,9 +582,15 @@
     const key = E.cacheKey(match, scenario);
     if (trackCache.has(key)) return trackCache.get(key);
     const list = [];
+    // 「離れる秒数」leave は、持っている点だけに写す（#222。無ければ、離れ方は前のまま）
     for (const a of ballAnchorsOf(match, scenario)) {
-      list.push({ t: a.t, x: a.x, y: a.y });
-      if (a.hold) list.push({ t: a.t + a.hold, x: a.x, y: a.y });
+      if (a.leave == null) {
+        list.push({ t: a.t, x: a.x, y: a.y });
+        if (a.hold) list.push({ t: a.t + a.hold, x: a.x, y: a.y });
+      } else {
+        list.push({ t: a.t, x: a.x, y: a.y, leave: a.leave });
+        if (a.hold) list.push({ t: a.t + a.hold, x: a.x, y: a.y, leave: a.leave });
+      }
     }
     list.sort((a, b) => a.t - b.t);
     trackCache.set(key, list);
@@ -769,28 +809,42 @@
     // データ駆動の保持台本（最優先）: パスカット等の実況ストーリーをパックが指定できる
     // 形式: match.chainForce = [{t0, t1, team, no?}] — no 指定でその選手が持ち続ける
     if (match.chainForce) for (const w of match.chainForce) forcedWins.push({ ...w });
+    // #222 ライブの延長つきの試合（LX）: 保持を決める幅を、始まりも終わりも、そのピリオドの中に切る。
+    // 延長の 2 つの開始は、始まりの 0〜6 秒を、キックオフの印のチームが持つ（ほかの幅より先に積む＝先に積んだものが勝つ）。
+    const LX = liveX(match);
+    if (LX) for (const k0 of [LX.h3.start, LX.h4.start]) {
+      const ko = E.eventsOf(match, scenario).find((e) => e.type === "kickoff" && e.t === k0);
+      if (!ko || (ko.team !== plus && ko.team !== minus)) continue;
+      forcedWins.push({ t0: k0, t1: k0 + 6, team: ko.team, kickoff: true });
+      cuts.push(k0 + 6);
+    }
     // ゴール後キックオフ窓（#51）は shot/save 等の記録窓より先に積む（forcedWinAt は
     // 先勝ちのため、後置すると終盤の shot 窓に失点側再開が奪われる）
     for (const ev of E.eventsOf(match, scenario)) {
       if (ev.type !== "goal") continue;
+      // LX: 得点のあとのキックオフは、同じピリオドの中だけを探す
+      const hi = LX ? spanHi(LX, ev.t) : Infinity;
       let rt = null;
-      for (const r of restartWindows(match, scenario)) if (r > ev.t && r <= ev.t + 130) { rt = r; break; }
+      for (const r of restartWindows(match, scenario)) if (r > ev.t && r <= ev.t + 130 && r < hi) { rt = r; break; }
       if (rt == null) continue;
       const concede = ev.team === plus ? minus : plus;
-      forcedWins.push({ t0: rt - 1, t1: rt + 6, team: concede, kickoff: true });
-      cuts.push(rt - 1); cuts.push(rt + 6);
+      const t1 = Math.min(rt + 6, hi);
+      forcedWins.push({ t0: rt - 1, t1, team: concede, kickoff: true });
+      cuts.push(rt - 1); cuts.push(t1);
     }
     cuts.sort((a, b) => a - b);
     for (const ev of E.eventsOf(match, scenario)) {
-      if (ev.type === "goal") forcedWins.push({ t0: ev.t - 24, t1: ev.t + 1, team: ev.team });
-      else if (ev.type === "shot") forcedWins.push({ t0: ev.t - 12, t1: ev.t + 1, team: ev.team });
+      const lo = LX ? spanLo(LX, ev.t) : -Infinity, hi = LX ? spanHi(LX, ev.t) : Infinity;
+      const te = ev.atEnd === true ? madeAt(match, ev) : ev.t;       // 幅の始まりだけ、作りの時刻から数える
+      if (ev.type === "goal") forcedWins.push({ t0: Math.max(te - 24, lo), t1: Math.min(ev.t + 1, hi), team: ev.team });
+      else if (ev.type === "shot") forcedWins.push({ t0: Math.max(te - 12, lo), t1: Math.min(ev.t + 1, hi), team: ev.team });
       else if (ev.type === "save" && ev.team) {
         const opp = ev.team === plus ? minus : plus;
-        forcedWins.push({ t0: ev.t - 12, t1: ev.t + 1, team: opp });
+        forcedWins.push({ t0: Math.max(te - 12, lo), t1: Math.min(ev.t + 1, hi), team: opp });
       } else if (ev.type === "yellow" && ev.team) {
         // FK: 被ファウル側がボールを持つ（テイカーがスポットに立つ — 吸着と併せて再現）
         const opp = ev.team === plus ? minus : plus;
-        forcedWins.push({ t0: ev.t + 0.5, t1: ev.t + 16, team: opp });
+        forcedWins.push({ t0: ev.t + 0.5, t1: Math.min(ev.t + 16, hi), team: opp });
       }
     }
     const forcedWinAt = (tt) => {
@@ -804,7 +858,8 @@
     // 祝祭45s + キックオフ窓±2s は接触/ランダム再開を抑制（#51 — 窓境界の
     // ターンオーバーにタックルアンカーが乗ると速度上限を破る）
     const koWins = forcedWins.filter(w => w.kickoff);
-    const inCalm = (tt) => goalTs.some(g => tt >= g && tt <= g + 45)
+    // LX: 得点のあと 45 秒の決まりは、ピリオドの終わりで切る（喜びの動きを区切りで切るので、残す理由が無い）
+    const inCalm = (tt) => goalTs.some(g => tt >= g && tt <= g + 45 && (!LX || tt < spanHi(LX, g)))
       || koWins.some(w => tt >= w.t0 - 1 && tt <= w.t1 + 2);
     let t = range.t0 + 2;   // キックオフ・アンカー後から
     let idx = 0;
@@ -920,7 +975,7 @@
       // カット時刻を跨がない（フライト中に交代/フェーズ境界が落ちる場合も打ち切る —
       // 跨ぐと交代でピッチを離れた選手が保持者として残る）
       let end = t + fDur + hold;
-      for (const c of cuts) if (c > t + 0.3 && c < end) { end = c; break; }
+      for (const c of cuts) if ((c > t + 0.3 || (LX && c > t && (c === LX.h3.start || c === LX.h4.start))) && c < end) { end = c; break; }
       hold = Math.max(0.3, end - t - fDur);
       segs.push({
         t0: t, tf: t + fDur, t1: end,
@@ -941,6 +996,10 @@
         }
       }
       // ---- 再現アンカー（σは引き距離に比例 — ガウス窓速度 0.61·d/σ ≤ 3.2m/s を構成的に保証） ----
+      // LX の延長の中の区間だけ、寄せる点の手前の幅（sigmaL）を 9 秒までにする
+      // （幅は距離しだいで 60 秒前まで届くので、あとから足した出来事が、遠い過去を変えないように。
+      //  遠い選手は、速度の上限を守る下限〔距離で決まる幅〕が勝つ）
+      const nA = anchors.length;
       if (restart) {
         const rx = clamp(restart.x, -52.1, 52.1), ry = clamp(restart.y, -33.6, 33.6);
         const dPull = Math.hypot(rx - best.pos.x, ry - best.pos.y);
@@ -984,6 +1043,7 @@
         if (d > 9) { const u9 = 9 / d; cx = best.pos.x + (cx - best.pos.x) * u9; cy = best.pos.y + (cy - best.pos.y) * u9; }
         anchors.push({ t, team: best.team, no: best.no, x: cx, y: cy, sigma: 2.4 });
       }
+      if (LX && t >= LX.h3.start) for (let i = nA; i < anchors.length; i++) anchors[i].sigmaL = Math.min(anchors[i].sigma, 9);
       prev = best;
       // 次セグメントの参照位置を保持者のホールド終了時位置へ更新
       prev.pos = restart
@@ -999,11 +1059,14 @@
       if (s.team === plus) accP += d; else accM += d;
       s.accPlus = accP; s.accMinus = accM;
     }
-    const chain = { segs, plus, minus, anchors };
+    const chain = { segs, plus, minus, anchors, calm: inCalm };
     chainCache.set(key, chain);
     return chain;
     } finally { chainBuilding = false; }
   };
+
+  // 接触の点・ランダムな再開を置かない時刻か（試験・検証用）
+  E.chainCalmAt = (match, scenario, t) => buildChain(match, scenario || E.actualScenario(match)).calm(t);
 
   const segAt = (chain, t) => {
     const segs = chain.segs;
@@ -1237,7 +1300,7 @@
     if (t <= track[0].t) pos = { x: track[0].x, y: track[0].y };
     else if (t >= track[n - 1].t) {
       const f = chainBall(match, scenario, t), a2 = track[n - 1];
-      const u = N.smooth(clamp((t - a2.t) / 12));
+      const u = N.smooth(clamp((t - a2.t) / (a2.leave ?? 12)));
       pos = { x: lerp(a2.x, f.x, u), y: lerp(a2.y, f.y, u) };
       zChain = f.z;
       free = u;
@@ -1253,10 +1316,10 @@
         pos = { x: lerp(a2.x, b2.x, u), y: lerp(a2.y, b2.y, u) };
       } else {
         // 長い区間: アンカー → チェーン（保持者の足元） → アンカー
-        const W = 10;
+        const W = 10, WL = a2.leave ?? W;      // WL: 前の点から離れる秒数（点が持っていれば、その値）
         const f = chainBall(match, scenario, t);
-        if (t < a2.t + W) {
-          const u = N.smooth((t - a2.t) / W);
+        if (t < a2.t + WL) {
+          const u = N.smooth((t - a2.t) / WL);
           pos = { x: lerp(a2.x, f.x, u), y: lerp(a2.y, f.y, u) };
           free = u;
         } else if (t > b2.t - W) {
@@ -1302,10 +1365,14 @@
   };
   const celeCache = new Map();
   // 祝祭位置はアンカー・トラックから直接参照（chainBall再帰を回避）
-  const trackPosNear = (match, scenario, t) => {
+  // lo・hi を渡すと、その範囲 [lo, hi) の点だけから探す（#222: 同じピリオドの球の点だけを見る）
+  const trackPosNear = (match, scenario, t, lo, hi) => {
     const track = buildBallTrack(match, scenario);
     let best = null, bd = 1e9;
-    for (const p of track) { const d = Math.abs(p.t - t); if (d < bd) { bd = d; best = p; } }
+    for (const p of track) {
+      if (lo !== undefined && (p.t < lo || p.t >= hi)) continue;
+      const d = Math.abs(p.t - t); if (d < bd) { bd = d; best = p; }
+    }
     return bd < 6 ? best : null;
   };
   const goalCelebrations = (match, scenario) => {
@@ -1412,7 +1479,7 @@
     // ポゼッション基調波の微分 dP/dt で、攻勢転換時は全体が押し上がり、
     // 喪失時は全体が一斉に撤退する。ノイズを除いたスプライン差分＝純関数・低速率。
     {
-      const dPs = (N.spline(match.possessionKP, t + 2)[0] - N.spline(match.possessionKP, t - 2)[0]) / 4;
+      const dPs = E.trendAt(match, t);
       const myTrend = E.attackSign(match, team) * dPs;   // >0: 自チームへ流れが来ている
       if (Math.abs(myTrend) > 0.004) {
         const S_ATK = { GK: 0.05, CB: 0.35, FB: 0.6, WB: 0.75, DM: 0.7, CM: 0.85, AM: 1.0, W: 1.0, ST: 1.0 };
@@ -1528,12 +1595,16 @@
     // 6) コーナー時のボックス集結
     for (const ev of E.eventsOf(match, scenario)) {
       if (ev.type !== "corner") continue;
-      const w = N.gauss(t, ev.t + 4, 7);
+      const te = ev.atEnd === true ? madeAt(match, ev) : ev.t;       // 中心と乱数だけ、作りの時刻で読む
+      let w = N.gauss(t, te + 4, 7);
       if (w < 0.01) continue;
+      // #222 LX: 前のピリオドへも次のピリオドへも出さない。集まる先は、同じピリオドの球の点だけから決める
+      const LX = liveX(match);
+      if (LX) { w *= E.cutGain(match, ev.t, t, true); if (w < 0.01) continue; }
       const atk = ev.team === team;
-      const cb = trackPosNear(match, scenario, ev.t + 1) || ballS;
+      const cb = (LX ? trackPosNear(match, scenario, ev.t + 1, spanLo(LX, ev.t), spanHi(LX, ev.t)) : trackPosNear(match, scenario, ev.t + 1)) || ballS;
       const bx = Math.sign(cb.x) * (HALF_W - 8);
-      const seedy = N.hash2(N.seedOf(team + no), ev.t | 0) * 2 - 1;
+      const seedy = N.hash2(N.seedOf(team + no), te | 0) * 2 - 1;
       if (atk && (role === "CB" || role === "ST" || role === "AM" || role === "CM")) {
         x = lerp(x, bx, w * 0.9); y = lerp(y, seedy * 12, w * 0.9);
       } else if (!atk && role !== "GK" && role !== "ST") {
@@ -1546,8 +1617,13 @@
       if (ev.type !== "yellow" || !ev.team) continue;
       const dtEv = t - ev.t;
       if (dtEv < 1 || dtEv > 20) continue;
+      if (E.cutGain(match, ev.t, t, false) === 0) continue;       // #222 LX: 次のピリオドでは壁を作らない
       const spot = trackPosNear(match, scenario, ev.t + 2);
       if (!spot) continue;
+      // #222 ライブの延長つきの試合の、延長の警告だけ: 置き場がコーナーの旗なら、壁を作らない
+      // （置き場は反則の場所ではなく近くの球の点なので、コーナーの前後の警告では旗の前に壁ができ、戻る選手が速度の上限を超える）
+      const LX = liveX(match);
+      if (LX && ev.t >= LX.h3.start && Math.abs(spot.x) > 52 && Math.abs(spot.y) > 33) continue;
       const atkTeam = E.oppOf(match, ev.team);            // 被ファウル側が蹴る
       const dirA = match.dir[atkTeam][half === 1 ? "h1" : "h2"];
       const gxF = dirA * HALF_W;
@@ -1573,7 +1649,8 @@
     for (const c of goalCelebrations(match, scenario)) {
       const dtc = t - c.t;
       if (dtc < 1.5 || dtc > 40) continue;
-      const w = N.smooth(clamp((dtc - 1.5) / 9)) * N.smooth(clamp((40 - dtc) / 12));
+      // #222 LX: 喜びの動きは、次のピリオドでは効かせない（区切りの 3 秒前から 0 へ下げる）
+      const w = N.smooth(clamp((dtc - 1.5) / 9)) * N.smooth(clamp((40 - dtc) / 12)) * E.cutGain(match, c.t, t, true);
       if (role === "GK") continue;
       if (c.team === team) {
         const isScorer = no === c.no;
@@ -2150,7 +2227,7 @@
     distCache.clear(); chainCache.clear(); trackCache.clear();
     restartCache.clear(); celeCache.clear(); panchorCache.clear(); pnetCache.clear();
     rankCache.clear(); lineCache.clear(); sepCache.clear(); basePosCache.clear();
-    htCorrCache.clear();                       // HT 修正の控えも試合 ID で引くので、一緒に消す
+    htCorrCache.clear();                       // HT 修正の控えも、試合の番号・ID・世界の番号で引く（E.cacheKey）ので、一緒に消す
     stateMemo = null;
     // シナリオの物体ごとの覚えも消す。「文字 → 番号」の表と試合の番号は消さない —
     // 番号が変わると、番号で控えを読むだけの画面（時間軸の曲線）が空のままになる（#216）

@@ -678,7 +678,7 @@ test("#216 控えの鍵: scenarioKey を呼んだら落ちる形に差し替え�
 });
 
 test("#216 試合の中身へ直接書くのは、名簿の編集（番号を替える所）だけ", () => {
-  // 文字として: match の先への代入・削除・並びの書き換えが無い（editEntry は別名を通して書くので、ここには出ない）
+  // 文字として: match の先への代入・削除・並びの書き換えが無い（名簿の編集 editEntry は、この試験の対象の外）
   const appDir = join(srcDir, "..", "app");
   const all = { ...SRC, ...Object.fromEntries(readdirSync(appDir).filter((f) => f.endsWith(".mjs")).map((f) => [f, readFileSync(join(appDir, f), "utf8")])) };
   const path = String.raw`\b(?:App\.)?match(?:\??\.[A-Za-z_$][\w$]*|\[[^\]\n]*\])+`;

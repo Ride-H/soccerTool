@@ -1,0 +1,64 @@
+{
+ "custom": {
+  "延長なし": "custom-template-generic|6c962434|67ab60d2",
+  "延長なし 種を変える": "custom-abc-2|68d6928c|f134e166",
+  "延長つき・出来事を渡す": "custom-template-generic|59c9bf93|555d5651",
+  "延長つき・球の点を渡す": "custom-template-generic|eeb13b62|cb00599c",
+  "延長つき・流れの点を渡す": "custom-template-generic|eeb13b62|cb00599c"
+ },
+ "jump": {
+  "250 goal": [
+   1.630479,
+   0.523551
+  ],
+  "251 pen+": [
+   1.415445,
+   0.869782
+  ],
+  "252 pen-": [
+   0.84059,
+   0.925595
+  ],
+  "253 corner": [
+   0.870389,
+   0.902487
+  ],
+  "254 shot": [
+   0.003176,
+   0.023381
+  ]
+ },
+ "plain": {
+  "出来事なし": "live-template-generic-1fzvle9|7af6a3c2|cf7a3de9",
+  "得点": "live-template-generic-1km1knv|bb005325|d6763884",
+  "シュート": "live-template-generic-1hnhp2f|42f370ab|66f30766",
+  "コーナー": "live-template-generic-1wzptn5|a06e3040|dc566c11",
+  "警告": "live-template-generic-1fksemm|366fc371|e45340ef",
+  "退場": "live-template-generic-8t2ch5|b211c43c|cc7d8cc1",
+  "ファウル": "live-template-generic-1ng7lh1|b42a94a2|48a75d5b",
+  "PK 成功": "live-template-generic-12qsbpz|c6aaf529|e5d6ee0c",
+  "PK 失敗": "live-template-generic-nuox09|7029a1ca|5f70bd97",
+  "交代": "live-template-generic-wzx841|a41c8ce2|2e8db307",
+  "いろいろ": "live-template-generic-11toc3d|de8b7a4e|c4f49126",
+  "ホームのコーナーの 4.5 秒あとの警告": "live-template-generic-1w2g9j1|3264ec27|fc697a7e",
+  "アウェイのコーナーの 4.5 秒あとの警告": "live-template-generic-qso9xs|0d14bd15|d40d7ce6",
+  "ハーフタイムのつながった交代 2 つ": "live-template-generic-bewpb|b755d810|325e3a30",
+  "いろいろ（アディショナルタイム 0 分と 3 分）": "live-template-generic-xdkksw|31aaefab|37064952"
+ },
+ "recorded": {
+  "wc2026-r32-bra-jpn": "449dba84",
+  "wc2026-r16-arg-egy": "effbc4ce",
+  "wc2026-final-esp-arg": "87b54db1",
+  "wc2026-sf-fra-esp": "26670957"
+ },
+ "roster": {
+  "wc2026-final-esp-arg・ESP・12→8・8→10・0 秒あと": "bc19a052|23,8,22,14,24,16,20,19,6,17,7",
+  "wc2026-final-esp-arg・ESP・12→8・8→10・60 秒あと": "bc19a052|23,8,22,14,24,16,20,19,6,17,7",
+  "wc2026-final-esp-arg・ARG・5→4・4→13・0 秒あと": "5d80458c|23,4,19,25,3,20,17,10,9,26",
+  "wc2026-final-esp-arg・ARG・5→4・4→13・60 秒あと": "5d80458c|23,4,19,25,3,20,17,10,9,26",
+  "自作の延長つき・TMA・11→2・2→4・0 秒あと": "c9bd1f3b|1,2,6,3,8,12,7,10,18,15,17",
+  "自作の延長つき・TMA・11→2・2→4・60 秒あと": "c9bd1f3b|1,2,6,3,8,12,7,10,18,15,17",
+  "自作の延長つき・TMB・2→4・4→10・0 秒あと": "861665ba|1,4,5,6,3,9,12,7,8,13,16",
+  "自作の延長つき・TMB・2→4・4→10・60 秒あと": "861665ba|1,4,5,6,3,9,12,7,8,13,16"
+ }
+}

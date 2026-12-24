@@ -149,7 +149,7 @@ const topDef = (name) => {
 };
 
 test("画面層: 控えを消す関数は clearCaches を持つ部品をすべて回し、試合の差し替えと名簿の編集もそれを通る", () => {
-  // 部品の控えは試合 ID で引くので、1 つでも残ると、同じ ID の別の試合に古い値が返る
+  // 部品の控えは、試合の番号・ID・世界の番号で引く（E.cacheKey）。試合の差し替えと名簿の編集のたびに全部消す決まりなので、あとから足した部品も漏れずに回ることを見る
   const drop = new Function("R", `${topDef("dropEngineCaches")}\nreturn dropEngineCaches;`);
   const called = [];
   const R = {};

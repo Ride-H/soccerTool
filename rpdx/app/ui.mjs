@@ -16,8 +16,8 @@
   const hasMatch = (id) => !!R.data.MATCHES && typeof id === "string" && Object.hasOwn(R.data.MATCHES, id);
   // 画面にあるカメラのプリセット名（URL の ?cam= の許可リスト）
   const CAM_NAMES = () => [...document.querySelectorAll("#viewbar .cam")].map(b => b.dataset.cam);
-  // エンジンの控えを消す（SEC-01）。控えは試合 ID で引くので、テンプレート由来の試合（同じ ID）を候補で解析する前と、
-  // 断ったあとに必ず呼ぶ。clearCaches を持つ部品はすべて回す（部品が増えても漏れない）。試合を差し替えるとき（setMatch）も同じ範囲。
+  // エンジンの控えを消す（SEC-01）。控えは、試合の番号・ID・世界の番号で引く（E.cacheKey）。テンプレート由来の試合（同じ ID）を
+  // 候補で解析する前と、断ったあとに必ず呼ぶ。clearCaches を持つ部品はすべて回す（部品が増えても漏れない）。試合を差し替えるとき（setMatch）も同じ範囲。
   const dropEngineCaches = () => {
     for (const k of Object.keys(R)) { const m = R[k]; if (m && m !== R.app && typeof m.clearCaches === "function") m.clearCaches(); }
   };
@@ -2166,6 +2166,47 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
 
   const liveTimeNow = () => (liveState.session ? R.live.tAt(liveState.session, Date.now()) : 0);
 
+  /* ライブの知らせの文（#222）。時刻は、入力の時刻ではなく、試合に置かれた時刻から出す。
+     記録の知らせ（得点など・交代・試合中の PK）と取り消しの知らせは、どれも liveRecord を通す。 */
+  // a にあって b に無い記録 1 件（足した記録・消えた記録）。無ければ null
+  const liveOnly = (a, b) => {
+    const sub = a.subs.find((x) => !b.subs.includes(x)), ev = a.events.find((x) => !b.events.includes(x));
+    return sub ? { rec: sub, isSub: true } : ev ? { rec: ev, isSub: false } : null;
+  };
+  // 記録 1 件の名前と時刻。その 1 件だけのセッションを試合にして、置かれた時刻を読む（選手の位置は計算しない）。
+  // 区切りで入れた交代は、時刻の代わりに「延長の開始から」「延長後半の開始から」と書く
+  const liveRecord = (s, { rec, isSub }) => {
+    const m = R.live.matchOf({ ...s, events: isSub ? [] : [{ ...rec, shown: true }], subs: isSub ? [rec] : [] });
+    // 読み込んだ記録には、チームの無いもの・いまの名簿に無いチームのものがある（そのときは、チームの名前を書かない）
+    const name = typeof rec.team === "string" && Object.hasOwn(m.teams, rec.team) ? m.teams[rec.team].name ?? rec.team : "";
+    const at = isSub ? Object.values(m.subsActual).flat()[0] : m.events.find((e) => e.shown);
+    const atBreak = isSub && rec.brk === true && m.time[rec.p] ? { h3: "延長の開始から", h4: "延長後半の開始から" }[rec.p] : null;
+    const kind = rec.type === "penalty" ? `PK ${rec.scored ? "成功" : "失敗"}` : LIVE_EVENTS.find((e) => e.type === rec.type)?.label ?? "出来事";
+    return { what: isSub ? `${name} #${rec.out} → #${rec.in} の交代`.trim() : name ? `${name} の ${kind}` : kind, when: atBreak ?? E.clockAt(m, at ? at.t : rec.t).disp };
+  };
+  // 記録の知らせ。「▶ 延長前半開始」「▶ 延長後半開始」が出ている間に入れ、終わったピリオドの最後に入った得点などは、そう書く。
+  // 記録の印で見分ける（アディショナルタイムを減らして、止めた時計が終わりを過ぎていると、ボタンが出ていても、次のピリオドの記録になる）
+  const liveNoteAdd = (before, after) => {
+    const it = liveOnly(after, before), { what, when } = liveRecord(after, it);
+    const next = it.isSub ? null : R.live.breakAt(after, App.match, Date.now());
+    if (next === "h3" && it.rec.p === "h2") return `${what} を、後半の最後（${when}）に記録しました。延長の出来事は「▶ 延長前半開始」を押してから入れてください`;
+    if (next === "h4" && it.rec.p === "h3") return `${what} を、延長前半の最後（${when}）に記録しました。延長後半の出来事は「▶ 延長後半開始」を押してから入れてください`;
+    return `${what}（${when}）を記録`;
+  };
+  // 取り消しの知らせ。消えるのは「試合の中でいちばん後の記録」なので、何が消えたかを必ず出す
+  const liveNoteUndo = (before, after) => {
+    const it = liveOnly(before, after);
+    if (!it) return "取り消す記録がありません";
+    const { what, when } = liveRecord(before, it);
+    return `${what}（${when}）を取り消しました`;
+  };
+  // 区切りで自動で止まったときの案内（次に始めるピリオドごと）
+  const LIVE_BREAK = {
+    h2: "前半終了です。ハーフタイムの入力もできます。「後半開始」で再開してください",
+    h3: "後半終了です。区切りの間の入力もできます。「▶ 延長前半開始」で再開してください",
+    h4: "延長前半終了です。区切りの間の入力もできます。「▶ 延長後半開始」で再開してください",
+  };
+
   // 自動保存: 形式は既存のバンドルそのまま。手動保存（#bundleStore）を上書きしないよう
   // スロットだけ分ける。ライブは試合中に画面を閉じられるので、入力のたびに書く。
   const LIVE_LS = "rpdx.live.autosave.v1";
@@ -2267,6 +2308,14 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     return out;
   };
 
+  // #202・#222: 延長を選ぶ・やめる（画面の入口は 2 つ。どちらもここを通す）。入力済みの記録は live.withExtra が保持する。
+  // 時計が動いたまま選んだときは、先に止める（止まった時計だけが後半の終わりに合う。動いたままだと、知らせも次のコマで消える）
+  const liveSetExtra = (on) => {
+    const now = Date.now(), s = liveState.session;
+    liveState.session = R.live.withExtra(on && R.live.isRunning(s) ? R.live.withClock(s, "pause", now) : s, on);
+    liveRebuild(); liveSave(); liveRenderBar();
+  };
+
   // #203: 試合終了の分岐。判断材料は live.matchEnd（事実）だけを見て、決めるのはここ。
   const liveRenderEnd = () => {
     const box = $("#liveEnd");
@@ -2295,10 +2344,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     if (!hasExtra) {
       // 90 分終了で同点 → まず延長をやるか
       first = add("延長を行う", "延長戦を行う", () => {
-        liveState.session = R.live.withCfg(liveState.session, { ...liveState.session.cfg, extra: true });
         liveState.endChoice = null;
-        liveRebuild(); liveSave(); liveRenderBar();
-        liveLog("延長を行います。「▶ 延長前半開始」で再開してください");
+        liveSetExtra(true);
+        liveLog("延長を行います。「▶ 延長前半開始」で再開してください。一覧の「分」は、90+4' のような書き方に変わります");
       });
       add("PK 戦へ", "延長を行わず PK 戦へ進む", () => { liveState.endChoice = "pk"; pkGoShootout(); });
     } else {
@@ -2334,7 +2382,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       // #203: 試合が終わって同点なら、延長するか／PK 戦へ進むかをその場で選ばせる。
     // 一度断られたら聞き直さない（liveState.endChoice に覚える）。
     liveRenderEnd();
-  // #202: 区切りは前半終了だけではない。次に始めるピリオドで文言を変える。
+    // #202: 区切りは前半終了だけではない。次に始めるピリオドで文言を変える。
     const nextP = R.live.breakAt(liveState.session, App.match, Date.now());
     const PLAB = { h2: "▶ 後半開始", h3: "▶ 延長前半開始", h4: "▶ 延長後半開始" };
     $("#liveHalf").style.display = nextP ? "" : "none";
@@ -2344,8 +2392,12 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       && m0.time && Math.abs(R.live.tAt(liveState.session, Date.now()) - m0.time.h2.end) < 0.5;
     const ex = $("#liveExtra");
     if (ex) {
-      ex.style.display = (atFT || nextP === "h3") ? "" : "none";
+      // #222: 延長の記録がある間は「延長をやめる」を出さず、理由を出す（読めなかった保存の知らせがあれば、そちらが先）
+      const here = atFT || nextP === "h3";
+      const held = !!liveState.session.cfg.extra && R.live.extraCount(liveState.session) > 0;
+      ex.style.display = here && !held ? "" : "none";
       ex.textContent = liveState.session.cfg.extra ? "延長をやめる" : "＋ 延長を行う";
+      if (here && held && !holds.live) $("#liveState").textContent = "停止中（延長の記録があるので、延長はやめられません）";
     }
     bar.classList.toggle("half", !!nextP);
     // 名簿の設定は試合開始前だけ出す（始まったら入力に集中させる）
@@ -2405,10 +2457,11 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       };
       row("退く選手（out）", on, (n) => { out = n; draw(); }, out);
       if (out != null) row("入る選手（in）", bench, (n) => {
-        liveState.session = R.live.withSub(liveState.session, { t, team, out, in: n });
+        const before = liveState.session;
+        liveState.session = R.live.withSub(before, { t, team, out, in: n });
         wrap.style.display = "none"; wrap.replaceChildren();
         liveRebuild(); liveSave(); liveRenderBar();
-        liveLog(`${App.match.teams[team].name} #${out} → #${n} の交代（${E.clockAt(App.match, t).disp}）を記録`);
+        liveLog(liveNoteAdd(before, liveState.session));
       }, null);
       const cancel = document.createElement("button");
       cancel.className = "btn"; cancel.textContent = "やめる";
@@ -2424,11 +2477,11 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     if (liveState.team && !App.match.teams[liveState.team]) liveState.team = null;   // 名簿差し替えで消えた
     if (!liveState.team) { liveLog("どちらのチームの出来事か、先に選んでください"); return; }
     if (ev.type === "sub") { livePickSub(); return; }
-    const t = liveTimeNow();
-    liveState.session = R.live.withEvent(liveState.session, { t, type: ev.type, team: liveState.team, label: ev.label });
+    const t = liveTimeNow(), before = liveState.session;
+    liveState.session = R.live.withEvent(before, { t, type: ev.type, team: liveState.team, label: ev.label });
     liveRebuild();
     liveSave();
-    liveLog(`${App.match.teams[liveState.team].name} の ${ev.label}（${E.clockAt(App.match, t).disp}）を記録`);
+    liveLog(liveNoteAdd(before, liveState.session));
     liveRenderBar();
   };
 
@@ -2594,13 +2647,15 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       approach: pkState.approach, gkMove: pkState.gkMove, cell: pkState.cell, scored,
       approachAt: pkState.approachAt, gkMoveAt: pkState.gkMoveAt, kickAt: pkState.kickAt,
     };
+    let note = `記録しました（${scored ? "○" : "✕"}）`;
     if (pkState.kind === "match") {
       // 試合中の PK は試合時間を持ち、得点・シュートと同列に試合の記録へ入る。
       // チームは順番ではなく「いま選んでいるチーム」（同じチームに連続で与えられ得る）。
       const team = liveState.team || st.team;
       // 試合時刻はライブの時計を正とする（App.t は分析側のスクラブでも動くため）
-      const t = R.live.tAt(liveState.session, Date.now());
-      liveState.session = R.live.withPenalty(liveState.session, { ...common, t, team });
+      const t = R.live.tAt(liveState.session, Date.now()), before = liveState.session;
+      liveState.session = R.live.withPenalty(before, { ...common, t, team });
+      note = liveNoteAdd(before, liveState.session);
     } else {
       liveState.session = R.live.withPk(liveState.session, { ...common, team: st.team });
     }
@@ -2609,7 +2664,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     pkReset();
     liveSave();
     pkFillWho(); pkRenderTally();
-    liveLog(`記録しました（${scored ? "○" : "✕"}）${lead ? ` — GK は蹴る ${lead} 秒前に動いた` : ""}`);
+    liveLog(`${note}${lead ? ` — GK は蹴る ${lead} 秒前に動いた` : ""}`);
   };
 
   // #199: 蓄積の読み書き。端末内のみ・外部送信なし（§6）。
@@ -2743,10 +2798,11 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   const bindPk = () => {
     $("#livePk").onclick = () => pkOpen(!pkState.open);
     $("#pkUndo").onclick = () => {
-      liveState.session = pkState.kind === "match"
-        ? R.live.undo(liveState.session) : R.live.undoPk(liveState.session);
+      const before = liveState.session, inMatch = pkState.kind === "match";
+      liveState.session = inMatch ? R.live.undo(before) : R.live.undoPk(before);
       liveSave(); pkFillWho(); pkRenderTally();
-      liveLog("直前の PK 記録を取り消しました");
+      // PK 戦の記録は試合の時刻を持たないので、時刻は出さない
+      liveLog(inMatch ? liveNoteUndo(before, liveState.session) : (before.pk || []).length ? "直前の PK 記録を取り消しました" : "取り消す記録がありません");
     };
     $("#pkKicker").onchange = () => pkRenderTally();
     $("#pkOrderAdd").onclick = () => {
@@ -2870,10 +2926,13 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
             b.className = "btn"; b.textContent = d > 0 ? "＋1分" : "−1分";
             b.setAttribute("aria-label", `${label}のアディショナルタイムを${d > 0 ? "増やす" : "減らす"}`);
             b.onclick = () => {
-              const v = clamp((liveState.session.cfg[key] ?? (key === "added1" ? 2 : 5)) + d, 0, 30);
+              const old = liveState.session.cfg[key] ?? (key === "added1" ? 2 : 5), v = clamp(old + d, 0, 30);
               // cfg の差し替えで終端が動く。入力済みの記録は live.withCfg が保持する。
               liveState.session = R.live.withCfg(liveState.session, { ...liveState.session.cfg, [key]: v });
               liveRebuild(); liveSave(); liveRenderBar(); draw();
+              // #222: 後半の終わりの区切りで後半を延ばすと、時計も新しい終わりへ動く。「▶ 開始」だけではすぐ止まるので、続け方を知らせる
+              if (key === "added2" && v > old && R.live.breakAt(liveState.session, App.match, Date.now()) === "h3")
+                liveLog("後半を続けるときは、「時計合わせ」で戻してから「▶ 開始」を押してください");
             };
             g.appendChild(b);
           }
@@ -2947,8 +3006,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       liveLog("編集して「この試合を読み込む」を押すと、その名簿でライブを続けます");
     };
     $("#liveUndo").onclick = () => {
-      liveState.session = R.live.undo(liveState.session);
-      liveRebuild(); liveSave(); liveRenderBar(); liveLog("直前の入力を取り消しました");
+      const before = liveState.session;
+      liveState.session = R.live.undo(before);
+      liveRebuild(); liveSave(); liveRenderBar(); liveLog(liveNoteUndo(before, liveState.session));
     };
     $("#liveHalf").onclick = () => {
       const nextP = R.live.breakAt(liveState.session, App.match, Date.now());
@@ -2956,14 +3016,11 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       liveSave(); liveRenderBar();
       liveLog({ h2: "後半開始です", h3: "延長前半開始です", h4: "延長後半開始です" }[nextP] || "再開しました");
     };
-    // #202: 後半終了の時点で延長へ入るかを選ぶ。延長を作るのは cfg の差し替えで、
-    // 入力済みの記録は live.withCfg が保持する。
+    // #202: 後半終了の時点で延長へ入るかを選ぶ。
     $("#liveExtra") && ($("#liveExtra").onclick = () => {
-      const cfg = liveState.session.cfg;
-      const on = !cfg.extra;
-      liveState.session = R.live.withCfg(liveState.session, { ...cfg, extra: on });
-      liveRebuild(); liveSave(); liveRenderBar();
-      liveLog(on ? "延長を行います（120分まで）" : "延長を行いません");
+      const on = !liveState.session.cfg.extra;
+      liveSetExtra(on);
+      liveLog(on ? "延長を行います（120分まで）。一覧の「分」は、90+4' のような書き方に変わります" : "延長を行いません");
     });
     $("#liveExit").onclick = liveExit;
   };
@@ -2971,12 +3028,12 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   // 毎フレーム: 壁時計から試合時刻を進める（世界の作り直しはしない）
   const liveTick = () => {
     if (!liveState.session) return;
-    // #183 前半終了に達したら自動で止める（人が時計合わせで入れ直さなくてよい）
+    // #183 区切りに達したら自動で止める（人が時計合わせで入れ直さなくてよい）。案内は、次に始めるピリオドで出し分ける（#222）
     const brk = R.live.atHalfBreak(liveState.session, App.match, Date.now());
     if (brk) {
       liveState.session = brk;
       liveSave(); liveRenderBar();
-      liveLog("前半終了です。ハーフタイムの入力もできます。「後半開始」で再開してください");
+      liveLog(LIVE_BREAK[R.live.breakAt(brk, App.match, Date.now())]);
     }
     const range = E.playedRange(App.match);
     // #197: PK 戦は試合が終わったあとの出来事なので、試合時刻は終端で止める。
