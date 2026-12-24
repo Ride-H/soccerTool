@@ -4,7 +4,7 @@
    試合定義・バンドル・シナリオ・ライブの記録・PK 戦の文書は、URL・ファイル・端末内の保存・
    貼り付けから入ってくる。ここは「通すか断るか」だけを決める純粋な関数の集まり。
    - 値は書き換えない（空白の除去・正規化・大文字化・切り詰めはしない。選手の種と試合 ID が変わるため）。
-   - エンジンは呼ばない（エンジンの控えは試合 ID で引くので、差し替えの前に呼ぶと古い値を返す）。
+   - エンジンは呼ばない（エンジンの控えは、試合の番号・ID・世界の番号で引く（E.cacheKey）。差し替えの前に呼ぶと古い値を返す）。
      陣形・種類の一覧だけは、呼ばれた時点で formations / subs / opponent から読み、
      その一覧が自分で持っている名前かを確かめる（Object.hasOwn）。
    - 知らない項目は通す（読み飛ばす）。画面に出るときは出口で無害化される。
@@ -259,14 +259,24 @@
         if (!isObj(c)) return e(q, "オブジェクトではありません");
         need(q, c, "wall"); need(q, c, "t"); fin(at(q, "rate"), c.rate);
         oneOf(at(q, "p"), c.p, PERIODS, true);
+        // #222 「時計合わせで付けた開始の印」の目印。無いか true（無いときは「開始」のボタンで付けた印と読む）
+        if (c.synced != null && c.synced !== true) e(at(q, "synced"), "true ではありません");
       });
-      list(at(p, "events"), o.events).forEach((ev, i) => event(at(at(p, "events"), i), ev));
+      // #222 ピリオドの印 p は、ライブの出来事と交代だけで見る（試合定義の中の出来事の p は、前のとおり読み飛ばす）
+      list(at(p, "events"), o.events).forEach((ev, i) => {
+        const q = at(at(p, "events"), i);
+        event(q, ev);
+        if (isObj(ev)) oneOf(at(q, "p"), ev.p, PERIODS, true);
+      });
       list(at(p, "subs"), o.subs).forEach((s, i) => {
         const q = at(at(p, "subs"), i);
         if (!isObj(s)) return e(q, "オブジェクトではありません");
         fin(at(q, "t"), s.t);
         if (s.team == null) e(at(q, "team"), "チームがありません"); else code(at(q, "team"), s.team);
         subPair(q, s.out, s.in);
+        oneOf(at(q, "p"), s.p, PERIODS, true);
+        // 区切りで入れた交代の印。無いか true
+        if (s.brk != null && s.brk !== true) e(at(q, "brk"), "true ではありません");
       });
       list(at(p, "pk"), o.pk).forEach((r, i) => pkRecord(at(at(p, "pk"), i), r, false));
       teamBox(at(p, "pkOrder"), o.pkOrder, (q, arr) => list(q, arr, true).forEach((n, i) => no(at(q, i), n)));

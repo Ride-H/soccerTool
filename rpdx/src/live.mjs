@@ -42,10 +42,96 @@
     if (op === "start") return at(1, t ?? 0);
     if (op === "pause") return at(0, cur);
     if (op === "resume") return at(1, t ?? cur);
-    if (op === "sync") return at(s.clock.length && lastSeg(s).rate ? 1 : 0, t ?? cur);
+    if (op === "sync") return syncMarks(at(s.clock.length && lastSeg(s).rate ? 1 : 0, t ?? cur));
     throw new Error(`live.withClock: 未知の操作 ${op}`);
   };
   const lastSeg = (s) => s.clock[s.clock.length - 1];
+
+  /* ---------------- ピリオドの印（#222） ----------------
+     延長のある試合だけ、出来事と交代に、どのピリオドで入れたかの印 p（h2 = 本編・h3・h4）を付ける。
+     記録には、入れたままの時刻と印を残す。ピリオドの中に収めるのは、試合を作るとき（matchOf）。
+     延長の無い試合は、印を付けず、印を読まない（前のまま）。 */
+  const PK3 = ["h2", "h3", "h4"];
+  const ms = (v) => Math.round(v * 1000) / 1000;
+  // 延長のある試合のピリオドの時刻（延長が無ければ null）
+  const extraTime = (cfg) => {
+    const T = cfg && cfg.extra ? R.generic.timeOf(cfg) : null;
+    return T && T.h3 && T.h4 ? T : null;
+  };
+  const hasP = (r) => r.p === "h1" || PK3.includes(r.p);
+  const byTime = (T, t) => (t >= T.h4.start ? 2 : t >= T.h3.start ? 1 : 0);
+  // 記録のピリオド（0 = 本編・1 = 延長前半・2 = 延長後半）。印が無ければ時刻で決める。h1 は本編と読む
+  const idxOf = (T, r) => (r.p === "h1" ? 0 : PK3.includes(r.p) ? PK3.indexOf(r.p) : byTime(T, r.t));
+  const spanOf = (T, i) => (i === 0 ? [0, T.h2.end] : i === 1 ? [T.h3.start, T.h3.end] : [T.h4.start, T.h4.end]);
+  // 試合に置く時刻 t: 印のピリオドの中に収める。終わりちょうど・過ぎたものは、終わりの 1 秒前。raw は入れたままの時刻
+  // （ちょうどだと次のピリオドの 0 秒になり、逆のゴールに入る）。
+  // 区切りで入れた交代（brk。印が h3 か h4 のときだけ）は、時刻を見ずに、印のピリオドの 0 秒
+  // （1 秒前に置くと、区切りの交代が交代の回数に数えられる）。
+  const place = (T, r, isSub) => {
+    const i = idxOf(T, r), [a, b] = spanOf(T, i);
+    if (isSub && r.brk === true && (r.p === "h3" || r.p === "h4")) return { i, t: a };
+    const t = Number.isFinite(r.t) ? r.t : a;
+    return { i, raw: t, t: t >= b ? b - R.engine.PLACE_BACK : t < a ? a : t };
+  };
+  // 並べる順は「ピリオド、収めたあとの時刻」（同じなら入れた順）
+  const sortPlaced = (T, list, isSub) => list.map((r) => ({ r, k: place(T, r, isSub) }))
+    .sort((x, y) => x.k.i - y.k.i || x.k.t - y.k.t).map((x) => x.r);
+  const markedIdx = (s) => (s.clock.some((c) => c.p === "h4") ? 2 : s.clock.some((c) => c.p === "h3") ? 1 : 0);
+  // 出来事に付ける印: ふつうは時刻が示すピリオド。区切りの前後 1 秒以内だけ、
+  // 「時刻が示すピリオド」と「開始の印があるピリオド」の早いほう（時計が空なら時刻だけで決める）
+  const stampIdx = (s, T, t) => {
+    const i = byTime(T, t);
+    if (!s.clock.length) return i;
+    if (Math.abs(t - T.h3.start) <= 1 || Math.abs(t - T.h4.start) <= 1) return Math.min(i, markedIdx(s));
+    return i;
+  };
+  // 交代に付ける印: ピリオドの終わりちょうどか、過ぎていて、次の開始の印がまだ無いときは、
+  // 次のピリオドの印と「区切りで入れた」印 brk。ほかは出来事と同じ
+  const stampSub = (s, T, t) => {
+    if (!s.clock.length) {
+      if (t === T.h3.start) return { p: "h3", brk: true };
+      if (t === T.h4.start) return { p: "h4", brk: true };
+      return { p: PK3[byTime(T, t)] };
+    }
+    const m = markedIdx(s);
+    if (m === 0 && t >= T.h3.start) return { p: "h3", brk: true };
+    if (m === 1 && t >= T.h4.start) return { p: "h4", brk: true };
+    return { p: PK3[stampIdx(s, T, t)] };
+  };
+  // 「延長の記録」の数: h3・h4 の印の出来事と交代。後半の終わりの区切りで入れた交代（h3 の brk）だけは数えない
+  L.extraCount = (s) => (s.events || []).filter((e) => e.p === "h3" || e.p === "h4").length
+    + (s.subs || []).filter((x) => (x.p === "h3" && x.brk !== true) || x.p === "h4").length;
+  // 開始の印を残す理由になる記録がある、いちばん後のピリオド（区切りの交代は、h3・h4 とも数えない）
+  const heldIdx = (s) => {
+    let m = 0;
+    for (const e of s.events) if (e.p === "h3" || e.p === "h4") m = Math.max(m, PK3.indexOf(e.p));
+    for (const x of s.subs) if ((x.p === "h3" || x.p === "h4") && x.brk !== true) m = Math.max(m, PK3.indexOf(x.p));
+    return m;
+  };
+  const without = (o, keys) => {
+    const out = {};
+    for (const k of Object.keys(o)) if (!keys.includes(k)) out[k] = o[k];
+    return out;
+  };
+  // 時計合わせのあとの、延長の開始の印（延長のある試合だけ。時計が止まっていても動いていても同じ）:
+  // 区切りを越えたら、越えた区切りの開始の印を全部付ける（中継に追いつく操作なので、延長に入ったとみる）。
+  // そのピリオドの始まり以前（ちょうどを含む）へ戻したら、時計合わせで付けた印は外す
+  // （「開始」のボタンで付けた印と、そのピリオドかあとのピリオドに延長の記録がある印は外さない）。
+  const syncMarks = (s) => {
+    const T = extraTime(s.cfg);
+    if (!T) return s;
+    const last = lastSeg(s), held = heldIdx(s);
+    let clock = s.clock;
+    const add = [];
+    for (const k of ["h3", "h4"]) {
+      const b = T[k].start;
+      if (last.t > b) { if (!clock.some((c) => c.p === k)) add.push(k); }
+      else if (PK3.indexOf(k) > held && clock.some((c) => c.p === k && c.synced))
+        clock = clock.map((c) => (c.p === k && c.synced ? without(c, ["p", "synced"]) : c));
+    }
+    if (add.length) clock = [...clock.slice(0, -1), ...add.map((k) => ({ wall: last.wall, t: last.t, rate: last.rate, p: k, synced: true }))];
+    return clock === s.clock ? s : { ...s, clock };
+  };
 
   // 壁時計［ms］→ 試合時刻［秒］。開始前は 0。
   L.tAt = (s, wallMs) => {
@@ -66,17 +152,46 @@
     if (!ev || typeof ev.t !== "number" || !Number.isFinite(ev.t)) throw new Error("live.withEvent: t が必要");
     if (!ev.type) throw new Error("live.withEvent: type が必要");
     const e = { ...ev, min: ev.min ?? minLabel(s, ev.t) };
-    return { ...s, events: [...s.events, e].sort((a, b) => a.t - b.t) };
+    const T = extraTime(s.cfg);
+    if (!T) return { ...s, events: [...s.events, e].sort((a, b) => a.t - b.t) };
+    // #222 延長のある試合: 印を付ける。延長の記録の時刻は、ミリ秒で丸める
+    // （アディショナルタイムを変えて戻したとき、いちばん下の桁が変わらないように）
+    const p = hasP(ev) ? ev.p : PK3[stampIdx(s, T, ev.t)];
+    const x = p === "h3" || p === "h4" ? { ...e, t: ms(ev.t), p } : { ...e, p };
+    return { ...s, events: sortPlaced(T, [...s.events, x], false) };
   };
   L.withSub = (s, sub) => {
     if (!sub || typeof sub.t !== "number") throw new Error("live.withSub: t が必要");
-    return { ...s, subs: [...s.subs, { ...sub }].sort((a, b) => a.t - b.t) };
+    const T = extraTime(s.cfg);
+    if (!T) return { ...s, subs: [...s.subs, { ...sub }].sort((a, b) => a.t - b.t) };
+    let x = hasP(sub) ? { ...sub } : { ...sub, ...stampSub(s, T, sub.t) };
+    if ((x.p === "h3" || x.p === "h4") && x.brk !== true) x = { ...x, t: ms(x.t) };   // 区切りの交代の時刻は動かさない
+    return { ...s, subs: sortPlaced(T, [...s.subs, x], true) };
+  };
+  // 「ピリオド、収めたあとの時刻」の順でいちばん後のものの番号（同じなら、一覧で後のもの）。無ければ −1
+  const lastPlaced = (T, list, isSub) => {
+    let k = -1, m = null;
+    list.forEach((r, n) => {
+      const q = place(T, r, isSub);
+      if (!m || q.i > m.i || (q.i === m.i && q.t >= m.t)) { k = n; m = q; }
+    });
+    return k;
   };
   // 直前に入れたものを取り消す（誤入力の訂正）
   L.undo = (s) => {
-    const lastEv = s.events[s.events.length - 1], lastSub = s.subs[s.subs.length - 1];
-    if (lastSub && (!lastEv || lastSub.t >= lastEv.t)) return { ...s, subs: s.subs.slice(0, -1) };
-    if (lastEv) return { ...s, events: s.events.slice(0, -1) };
+    let iEv = s.events.length - 1, iSub = s.subs.length - 1;
+    const lastEv = s.events[iEv], lastSub = s.subs[iSub];
+    let subLast = !!lastSub && (!lastEv || lastSub.t >= lastEv.t);
+    // #222 延長のある試合は、「ピリオド、収めたあとの時刻」の順でいちばん後のものを消す。
+    // 延長を選んだ直後・アディショナルタイムを変えた直後は、一覧がこの順に並んでいないので、一覧の最後とは限らない
+    const T = extraTime(s.cfg);
+    if (T) { iEv = lastPlaced(T, s.events, false); iSub = lastPlaced(T, s.subs, true); }
+    if (T && lastSub && lastEv) {
+      const a = place(T, s.subs[iSub], true), b = place(T, s.events[iEv], false);
+      subLast = a.i > b.i || (a.i === b.i && a.t >= b.t);
+    }
+    if (subLast) return { ...s, subs: s.subs.filter((_, n) => n !== iSub) };
+    if (lastEv) return { ...s, events: s.events.filter((_, n) => n !== iEv) };
     return s;
   };
 
@@ -258,20 +373,106 @@
   // 入力イベントから、エンジンが必要とするアンカーとポゼッションの起伏を作る。
   // 生成はイベント時刻の [t-PRE_ROLL, t+RESTART] に閉じる＝それより前の世界は不変。
   const RESTART = 55;
+
+  /* ---------------- 延長の世界（#222） ----------------
+     1 つの出来事の影響は、そのピリオドの中だけ。あとから出来事を足しても、影響の始まりより前は 1 点も変わらない。
+     - 影響の始まり = 「24 秒前」と「直前の出来事（同じピリオドの得点・PK・シュート・コーナー）の時刻」の遅いほう。
+       24 秒前のときは、あとの決まった時刻（ピリオドの始まりから 5 秒おき）へ切り上げる。直前の出来事のときは切り上げない。
+     - 流れの点は、5 秒おきの決まった時刻と、出来事の時刻に打つ。値は、いちばん新しく始まった出来事の曲線から取り、
+       曲線の始まりの値は、前の曲線の値にする（途中に点を足して、前の区間の形を変えないため）。
+     - 値の差が大きいときは、着くのを遅らせる（始まりから「値の差 × 12 秒」より早くは着かない）。
+     - 球の点には「離れる秒数」を持たせる（次の点があってもなくても、同じ離れ方にする）。 */
+  const LEAD = 24, GRID = 5, SLOW = 12, LEAVE = 12;
+  const flowOf = (ev) => (ev.type === "goal" ? [0.95, 90] : ev.type === "penalty" ? [ev.scored ? 0.95 : 0.6, 60]
+    : ev.type === "shot" ? [0.5, 30] : ev.type === "corner" ? [0.7, 60] : null);
+  const extraWorld = (seg, list, plus, last, ballAnchors, possessionKP) => {
+    const N = R.noise, ps = seg.start, pe = seg.end;
+    // 球: ピリオドの始まりは中央。出来事の前の点は、ピリオドの始まりより前へは打たない。
+    // 置く時間は、ピリオドの終わりで切る。中央へ戻す球は、「終わりの 5 秒前」を過ぎるなら置かない
+    const put = (a) => { if (a.t >= ps) ballAnchors.push({ ...a, leave: LEAVE }); };
+    put({ t: ps, x: 0, y: 0, hold: 6 });
+    for (const { ev, t, d, y } of list) {
+      const held = (h) => Math.min(h, pe - t);
+      const back = () => { if (t + RESTART <= pe - 5) put({ t: t + RESTART, x: 0, y: 0, hold: 6 }); };
+      if (ev.type === "goal") {
+        put({ t: t - 9, x: d * 22, y: y * 4 });
+        put({ t: t - 1.2, x: d * 40, y: y * 2.2 });
+        put({ t, x: d * 52.2, y, hold: held(4) });
+        back();
+      } else if (ev.type === "shot") {
+        put({ t: t - 6, x: d * 26, y: y * 3 });
+        put({ t, x: d * 44, y: y * 1.5, hold: held(2) });
+      } else if (ev.type === "penalty") {
+        put({ t: t - 10, x: d * 41.5, y: 0, hold: 7 });
+        if (ev.scored) { put({ t, x: d * 52.2, y, hold: held(4) }); back(); }
+        else put({ t, x: d * 52.0, y: y * 2.5, hold: held(2) });
+      } else if (ev.type === "corner") {
+        put({ t, x: d * 52.4, y: (y > 0 ? 1 : -1) * 33.8, hold: held(3) });
+      }
+    }
+    // 流れの曲線（出来事ごと。時刻の順。同じ時刻は入れた順）
+    const cur = [];
+    const valueAt = (n, tt) => {
+      let c = null;
+      for (let i = 0; i < n; i++) if (cur[i].S <= tt) c = cur[i];
+      if (!c) return 0;
+      if (tt < c.A) return c.v0 + (c.peak - c.v0) * N.smooth((tt - c.S) / (c.A - c.S));
+      if (tt >= c.Z) return 0;
+      return c.peak * (1 - N.smooth((tt - c.A) / (c.Z - c.A)));
+    };
+    let prevT = null;
+    for (const { ev, t } of list) {
+      const f = flowOf(ev);
+      if (!f) continue;
+      const lead = Math.max(t - LEAD, ps);
+      const S = prevT != null && prevT >= lead ? prevT : ps + Math.ceil(Math.round((lead - ps) * 1000) / (GRID * 1000)) * GRID;
+      const v0 = valueAt(cur.length, S), peak = (ev.team === plus ? +1 : -1) * f[0];
+      cur.push({ S, v0, peak, A: Math.max(t, S + Math.abs(peak - v0) * SLOW), T: t, Z: t + f[1] });
+      prevT = t;
+    }
+    // ピリオドの終わりでは 0 に戻さない: 終わりの 1 秒前にそのときの値を、次のピリオドの始まりに 0 を打つ
+    // （試合の終わり = 延長後半の終わりでは、0 の点も打たない）
+    if (!last) possessionKP.push([pe, 0]);
+    if (!cur.length) return;
+    const at = new Set();
+    for (const c of cur) {
+      for (let n = Math.ceil(Math.round((c.S - ps) * 1000) / (GRID * 1000)); ps + n * GRID < pe - 1; n++) {
+        at.add(ps + n * GRID);
+        if (ps + n * GRID >= c.Z) break;
+      }
+      at.add(c.T);
+    }
+    at.add(pe - 1);
+    for (const tt of at) if (tt > ps) possessionKP.push([tt, valueAt(cur.length, tt)]);
+  };
   L.matchOf = (s) => {
     const G = R.generic, N = R.noise;
     const base = G.createMatch(s.cfg);                    // 既定の世界（骨格・時間・方向）
     const kA = base.teamOrder[0], kB = base.teamOrder[1];
     const H2 = base.time.h2.start, END = base.time.h2.end;
     const seed = N.seedOf((s.cfg.seed || kA + kB) + "|live");
+    // #222 延長のある試合（X）だけ、記録をピリオドの印で収め、延長の世界をピリオドの中で作る。
+    // X が無ければ、作り方は前のまま。
+    const X = base.time.h3 && base.time.h4 ? base.time : null;
 
     const events = [
       { t: 0, type: "kickoff", team: kA, label: "キックオフ" },
       { t: H2, type: "halftime", label: "前半終了" },
       { t: H2, type: "kickoff", team: kB, label: "後半開始" },
     ];
+    // 延長の開始の印。キックオフのチームは、延長前半が前半と同じ・延長後半が後半と同じ（モデルの決めごと）
+    if (X) events.push({ t: X.h3.start, type: "halftime", label: "後半終了 — 延長へ" },
+      { t: X.h3.start, type: "kickoff", team: kA, label: "延長前半開始" },
+      { t: X.h4.start, type: "halftime", label: "延長前半終了" },
+      { t: X.h4.start, type: "kickoff", team: kB, label: "延長後半開始" });
     const ballAnchors = [{ t: 0, x: 0, y: 0, hold: 6 }, { t: H2, x: 0, y: 0, hold: 6 }];
     const possessionKP = [[0, 0]];
+    const extraEvs = [[], []];          // 延長前半・延長後半の出来事（収めた時刻つき）
+    // 作る順（乱数の番号・流れの点・球の点・出来事の一覧に足す順）。延長のある試合では「ピリオド → 入れたままの時刻 → 記録の並び」。
+    // 並ぶ順（収めたあとの時刻）とは分ける: 終わりを過ぎた記録は、収めると前へ移る。並ぶ順で作ると、
+    // 延長の出来事を足しただけ・開き直しただけで番号が入れ替わり、本編の世界が変わる
+    const made = X ? s.events.map((ev) => ({ ev, pl: place(X, ev, false) })).sort((a, b) => a.pl.i - b.pl.i || a.pl.raw - b.pl.raw)
+      : s.events.map((ev) => ({ ev, pl: null }));
 
     // 過去を書き換えないための要: 起伏を足す前に「PRE_ROLL 秒前の現在値」で曲線を留める。
     // 留めないと、区間 [直前の点, 新しい点] が引き伸ばされて試合開始直後まで値が変わる。
@@ -284,49 +485,78 @@
     };
 
     let gi = 0;
-    for (const ev of s.events) {
-      const t = clamp(ev.t, 0, END);
-      events.push({ ...ev, t });
-      const d = own(base.dir, ev.team) ? base.dir[ev.team][t < H2 ? "h1" : "h2"] : 1;
+    for (const { ev, pl } of made) {
+      const t = pl ? pl.t : clamp(ev.t, 0, END);
+      // 作りの時刻 tm: 終わりちょうど・過ぎた本編の記録だけは、後半の終わりちょうど。流れの点は tm に打つ
+      // （収めた 1 秒前に打つと、延長を選んだだけで、終わりの 60 秒より前が変わる）。
+      // 向き・「分」・球の点・並ぶ順は、収めた時刻 t のまま
+      const late = !!pl && pl.i === 0 && pl.raw >= END, tm = late ? END : t;
+      // 延長のある試合の「分」は、収めたあとの時刻から、試合を作るたびに計算する（26'・90+4'・99' の形）。
+      // 印 atEnd は、作りの時刻が t と違う記録にだけ付ける（エンジンが読む。記録には残さない。入力に同じ名前の項目があれば外す）
+      events.push(pl ? { ...without(ev, ["atEnd"]), t, min: R.subs.tToLabel(base, t), ...(late ? { atEnd: true } : {}) } : { ...ev, t });
       const y = (N.hash2(seed, 601 + gi) * 2 - 1) * 3;
+      if (pl && pl.i > 0) {
+        const dx = own(base.dir, ev.team) ? base.dir[ev.team][R.engine.halfOf(base, t) === 1 ? "h1" : "h2"] : 1;
+        extraEvs[pl.i - 1].push({ ev, t, d: dx, y });
+        gi++;
+        continue;
+      }
+      const d = own(base.dir, ev.team) ? base.dir[ev.team][t < H2 ? "h1" : "h2"] : 1;
+      // 延長のある試合では、本編の終わりでも切る: 球を置く時間は後半の終わりまで・
+      // 中央へ戻す球は、置く時刻が「終わりの 5 秒前」を過ぎるなら置かない
+      const held = (h) => (X ? Math.min(h, END - t) : h);
+      const back = !X || t + RESTART <= END - 5;
       if (ev.type === "goal") {
         ballAnchors.push({ t: Math.max(0, t - 9), x: d * 22, y: y * 4 });
         ballAnchors.push({ t: Math.max(0.5, t - 1.2), x: d * 40, y: y * 2.2 });
-        ballAnchors.push({ t, x: d * 52.2, y, hold: 4 });
-        ballAnchors.push({ t: Math.min(t + RESTART, END - 5), x: 0, y: 0, hold: 6 });
-        pin(t - L.PRE_ROLL);
-        possessionKP.push([Math.max(0, t - L.PRE_ROLL / 2), (ev.team === kA ? +1 : -1) * 0.55]);
-        possessionKP.push([t, (ev.team === kA ? +1 : -1) * 0.95]);
-        possessionKP.push([Math.min(t + 90, END), 0]);
+        ballAnchors.push({ t, x: d * 52.2, y, hold: held(4) });
+        if (back) ballAnchors.push({ t: Math.min(t + RESTART, END - 5), x: 0, y: 0, hold: 6 });
+        pin(tm - L.PRE_ROLL);
+        possessionKP.push([Math.max(0, tm - L.PRE_ROLL / 2), (ev.team === kA ? +1 : -1) * 0.55]);
+        possessionKP.push([tm, (ev.team === kA ? +1 : -1) * 0.95]);
+        possessionKP.push([Math.min(tm + 90, END), 0]);
       } else if (ev.type === "shot") {
         ballAnchors.push({ t: Math.max(0, t - 6), x: d * 26, y: y * 3 });
-        ballAnchors.push({ t, x: d * 44, y: y * 1.5, hold: 2 });
-        pin(t - L.PRE_ROLL);
-        possessionKP.push([Math.max(0, t - 30), (ev.team === kA ? +1 : -1) * 0.5]);
-        possessionKP.push([Math.min(t + 30, END), 0]);
+        ballAnchors.push({ t, x: d * 44, y: y * 1.5, hold: held(2) });
+        pin(tm - L.PRE_ROLL);
+        possessionKP.push([Math.max(0, tm - 30), (ev.team === kA ? +1 : -1) * 0.5]);
+        possessionKP.push([Math.min(tm + 30, END), 0]);
       } else if (ev.type === "penalty") {
         // ボールは PK スポット（ゴールラインから 11m）に据えられ、そこから蹴られる。
         // 決まればゴールへ、外れ/セーブなら枠付近で止まる。
         ballAnchors.push({ t: Math.max(0, t - 10), x: d * 41.5, y: 0, hold: 7 });
         if (ev.scored) {
-          ballAnchors.push({ t, x: d * 52.2, y, hold: 4 });
-          ballAnchors.push({ t: Math.min(t + RESTART, END - 5), x: 0, y: 0, hold: 6 });
+          ballAnchors.push({ t, x: d * 52.2, y, hold: held(4) });
+          if (back) ballAnchors.push({ t: Math.min(t + RESTART, END - 5), x: 0, y: 0, hold: 6 });
         } else {
-          ballAnchors.push({ t, x: d * 52.0, y: y * 2.5, hold: 2 });
+          ballAnchors.push({ t, x: d * 52.0, y: y * 2.5, hold: held(2) });
         }
-        pin(t - L.PRE_ROLL);
-        possessionKP.push([Math.max(0, t - 40), (ev.team === kA ? +1 : -1) * 0.7]);
-        possessionKP.push([t, (ev.team === kA ? +1 : -1) * (ev.scored ? 0.95 : 0.6)]);
-        possessionKP.push([Math.min(t + 60, END), 0]);
+        pin(tm - L.PRE_ROLL);
+        possessionKP.push([Math.max(0, tm - 40), (ev.team === kA ? +1 : -1) * 0.7]);
+        possessionKP.push([tm, (ev.team === kA ? +1 : -1) * (ev.scored ? 0.95 : 0.6)]);
+        possessionKP.push([Math.min(tm + 60, END), 0]);
       } else if (ev.type === "corner") {
-        ballAnchors.push({ t, x: d * 52.4, y: (y > 0 ? 1 : -1) * 33.8, hold: 3 });
-        pin(t - L.PRE_ROLL);
-        possessionKP.push([t, (ev.team === kA ? +1 : -1) * 0.7]);
+        ballAnchors.push({ t, x: d * 52.4, y: (y > 0 ? 1 : -1) * 33.8, hold: held(3) });
+        pin(tm - L.PRE_ROLL);
+        possessionKP.push([tm, (ev.team === kA ? +1 : -1) * 0.7]);
       }
       gi++;
     }
-    events.push({ t: END, type: "fulltime", label: "試合終了" });
+    events.push({ t: X ? X.h4.end : END, type: "fulltime", label: "試合終了" });
     possessionKP.push([END, 0]);
+    if (X) {
+      // 本編の最後の球の点（置く時間の終わりがいちばん遅いもの）にも「離れる秒数」を入れる
+      // （延長の点が続いても、離れ方が変わらないように）
+      const endOf = (a) => a.t + (a.hold || 0);
+      let lastEnd = 0;
+      for (const a of ballAnchors) lastEnd = Math.max(lastEnd, endOf(a));
+      for (let i = 0; i < ballAnchors.length; i++)
+        if (endOf(ballAnchors[i]) === lastEnd) ballAnchors[i] = { ...ballAnchors[i], leave: LEAVE };
+      // 延長の世界は、収めた時刻の順（同じなら作る順）に作る。乱数の番号は、上で作る順に決めてある
+      for (const list of extraEvs) list.sort((a, b) => a.t - b.t);
+      extraWorld(X.h3, extraEvs[0], kA, false, ballAnchors, possessionKP);
+      extraWorld(X.h4, extraEvs[1], kA, true, ballAnchors, possessionKP);
+    }
     events.sort((a, b) => a.t - b.t);
     ballAnchors.sort((a, b) => a.t - b.t);
     possessionKP.sort((a, b) => a[0] - b[0]);
@@ -337,9 +567,16 @@
       if (own(score, ev.team) != null && (ev.type === "goal" || (ev.type === "penalty" && ev.scored))) score[ev.team]++;
 
     const subsActual = { [kA]: [], [kB]: [] };
-    for (const sb of s.subs) if (own(subsActual, sb.team)) subsActual[sb.team].push({ t: sb.t, min: minLabel(s, sb.t), out: sb.out, in: sb.in });
+    for (const sb of s.subs) {
+      if (!own(subsActual, sb.team)) continue;
+      if (!X) { subsActual[sb.team].push({ t: sb.t, min: minLabel(s, sb.t), out: sb.out, in: sb.in }); continue; }
+      // 延長のある試合: 印のピリオドの中に収める。ピリオドの始まりちょうどの交代は 46'・91'・106' と書く
+      const t = place(X, sb, true).t;
+      const min = t === X.h2.start ? "46'" : t === X.h3.start ? "91'" : t === X.h4.start ? "106'" : R.subs.tToLabel(base, t);
+      subsActual[sb.team].push({ t, min, out: sb.out, in: sb.in });
+    }
 
-    // 試合 ID は入力内容で変える。各層のキャッシュは meta.id で引くので、
+    // 試合 ID は入力内容で変える。各層の控えは、試合の番号・ID・世界の番号で引く（E.cacheKey）ので、
     // 内容が変わったのに ID が同じだと**古い世界が返り続ける**（入力しても何も起きない）。
     // 名簿（cfg）も ID に含める。含めないと、チーム名や選手を変えても ID が同じままで
     // 各層のキャッシュが古い世界を返し続ける（UI 側も「変わっていない」と判断して描き直さない）。
@@ -352,7 +589,7 @@
     for (const sb of s.subs) h = N.seedOf(`${h}|s${JSON.stringify(sb)}`);
     return {
       ...base,
-      // id は入力内容で変える（各層のキャッシュが meta.id で引くため。同じ ID だと古い世界が返り続ける）。
+      // id は入力内容で変える（各層の控えは、試合の番号・ID・世界の番号で引く（E.cacheKey）。同じ ID だと古い世界が返り続ける）。
       // seedId は入力に依らず固定＝世界生成のシードは変わらない（過去が作り直されない・#177）。
       meta: { ...base.meta, id: `live-${s.cfg.seed || kA + kB}-${(h >>> 0).toString(36)}`,
         seedId: `live-${s.cfg.seed || kA + kB}`, score, live: true, calibrated: false },
@@ -443,13 +680,70 @@
 
   // 名簿（cfg）の差し替え。入力済みのイベント・交代・時計はそのまま持ち越す。
   // 世界は cfg から作り直されるので、チーム名や選手名を後から直しても記録は消えない。
-  L.withCfg = (s, cfg) => ({ ...s, cfg });
+  // #222 延長のある試合では、試合定義が変わるときに、次の 3 つも合わせる:
+  //  - 延長の記録か、延長の開始の印がある間は、延長の指定を引き継ぐ（名簿だけを差し替えても、延長が消えない）
+  //  - アディショナルタイムが変わったら、延長の記録・交代・時計を、ピリオドの始まりからの秒を保って動かす
+  //    （本編の記録と、区切りで入れた交代は動かさない。保存した時刻を書き換えるのは、ここだけ）
+  //  - 延長前半の開始の印が無く、止まった時計が、変える前の後半の終わりに届いているときだけ、
+  //    時計を新しい後半の終わりちょうどに合わせる
+  L.withCfg = (s, cfg) => {
+    const was = !!(s.cfg && s.cfg.extra), want = !!(cfg && cfg.extra);
+    if (!was && !want) return { ...s, cfg };
+    if (!was) return selectExtra(s, cfg);
+    if (want) return shiftExtra(s, cfg);
+    if (L.extraCount(s) === 0 && !s.clock.some((c) => c.p === "h3" || c.p === "h4")) return dropExtra(s, cfg);
+    return shiftExtra(s, { ...cfg, extra: true,
+      ...(cfg.added3 == null && s.cfg.added3 != null ? { added3: s.cfg.added3 } : {}),
+      ...(cfg.added4 == null && s.cfg.added4 != null ? { added4: s.cfg.added4 } : {}) });
+  };
+  // 延長を選ぶ・やめる（1 つの部品。画面の入口が 2 つあっても、ここを通す）。
+  // 選ぶ: それまでの記録に本編の印を付ける。後半の終わりちょうどか、過ぎて入れてあった交代は、区切りの交代にする。
+  // やめる: 延長の記録があるときは、何も変えない（L.extraCount で確かめられる）。
+  //         無ければ、記録の印と、時計の延長の開始の印を外し、試合定義の extra を項目ごと消す（試合の ID が元に戻る）。
+  L.withExtra = (s, on) => {
+    const was = !!(s.cfg && s.cfg.extra);
+    if (on) return was ? s : selectExtra(s, { ...s.cfg, extra: true });
+    if (!was || L.extraCount(s) > 0) return s;
+    return dropExtra(s, without(s.cfg, ["extra"]));
+  };
+  const snapToEnd = (s, oldEnd, newEnd) => {
+    if (!s.clock.length) return s;
+    const last = lastSeg(s);
+    if (last.rate || !(last.t >= oldEnd) || last.t === newEnd || s.clock.some((c) => c.p === "h3" || c.p === "h4")) return s;
+    return { ...s, clock: [...s.clock, { wall: last.wall, t: newEnd, rate: 0 }] };
+  };
+  const selectExtra = (s, cfg) => {
+    const end = R.generic.timeOf(s.cfg).h2.end;
+    return snapToEnd({ ...s, cfg,
+      events: s.events.map((e) => ({ ...e, p: "h2" })),
+      subs: s.subs.map((x) => (x.t >= end ? { ...x, p: "h3", brk: true } : { ...x, p: "h2" })) },
+    end, R.generic.timeOf(cfg).h2.end);
+  };
+  const dropExtra = (s, cfg) => ({ ...s, cfg,
+    events: s.events.map((e) => without(e, ["p"])).sort((a, b) => a.t - b.t),
+    subs: s.subs.map((x) => without(x, ["p", "brk"])).sort((a, b) => a.t - b.t),
+    clock: s.clock.map((c) => (c.p === "h3" || c.p === "h4" || c.synced ? without(c, ["p", "synced"]) : c)) });
+  const shiftExtra = (s, cfg) => {
+    const T0 = R.generic.timeOf(s.cfg), T1 = R.generic.timeOf(cfg);
+    const d = [0, T1.h3.start - T0.h3.start, T1.h4.start - T0.h4.start];
+    if (!d[1] && !d[2]) return snapToEnd({ ...s, cfg }, T0.h2.end, T1.h2.end);
+    const mv = (isSub) => (r) => {
+      const i = idxOf(T0, r);
+      return !d[i] || (isSub && r.brk === true) ? r : { ...r, t: ms(r.t + d[i]) };
+    };
+    const i3 = s.clock.findIndex((c) => c.p === "h3"), i4 = s.clock.findIndex((c) => c.p === "h4");
+    const clock = s.clock.map((c, j) => {
+      const i = i4 >= 0 && j >= i4 && c.t >= T0.h4.start ? 2 : i3 >= 0 && j >= i3 && c.t >= T0.h3.start ? 1 : 0;
+      return d[i] ? { ...c, t: ms(c.t + d[i]) } : c;
+    });
+    return snapToEnd({ ...s, cfg, events: s.events.map(mv(false)), subs: s.subs.map(mv(true)), clock }, T0.h2.end, T1.h2.end);
+  };
 
   /* ---------------- 保存・復帰（#181）----------------
      保存の仕組みは作らない。既存のバンドル（scenlib.serializeBundle）へ載せるための
      「素の値へ落とす／戻す」だけをここに置く。復帰した時計は必ず止まっている
      （読み込んだ瞬間に試合時刻が走り出すと、見ていない間の時間が進んでしまう）。 */
-  L.toObj = (s) => ({ cfg: s.cfg, clock: s.clock.map((c) => ({ wall: c.wall, t: c.t, rate: c.rate, ...(c.h2 ? { h2: true } : {}), ...(c.p ? { p: c.p } : {}) })),
+  L.toObj = (s) => ({ cfg: s.cfg, clock: s.clock.map((c) => ({ wall: c.wall, t: c.t, rate: c.rate, ...(c.h2 ? { h2: true } : {}), ...(c.p ? { p: c.p } : {}), ...(c.synced ? { synced: true } : {}) })),
     events: s.events.map((e) => ({ ...e })), subs: s.subs.map((x) => ({ ...x })),
     pk: (s.pk || []).map((r) => ({ ...r })),
     ...(s.pkOrder ? { pkOrder: JSON.parse(JSON.stringify(s.pkOrder)) } : {}) });
@@ -458,8 +752,12 @@
   L.fromObj = (o, wallMs) => {
     if (!o || !o.cfg) return null;
     if (!R.inputs || !R.inputs.live(o).ok) return null;     // SEC-01: 形が合わない記録は戻さない
-    const s = { cfg: o.cfg, clock: [], events: (o.events || []).map((e) => ({ ...e })).sort((a, b) => a.t - b.t),
-      subs: (o.subs || []).map((x) => ({ ...x })).sort((a, b) => a.t - b.t),
+    // #222 延長のある試合で、全部に印がある一覧は、保存した並びのまま読む（あとで「ピリオド、収めたあとの時刻」に並べる）。
+    // 入れたままの時刻で並べ直すと、同じ時刻に置かれる記録の順が替わり、開き直しただけで世界と交代が変わる。
+    // 印の無い記録が 1 つでもある一覧（前の版の記録）と、延長の無い試合は、前のとおり時刻で並べる
+    const T = extraTime(o.cfg);
+    const inOrder = (list) => { const l = (list || []).map((r) => ({ ...r })); return T && l.every(hasP) ? l : l.sort((a, b) => a.t - b.t); };
+    const s = { cfg: o.cfg, clock: [], events: inOrder(o.events), subs: inOrder(o.subs),
       pk: (o.pk || []).map((r) => ({ ...r })),
       ...(o.pkOrder ? { pkOrder: JSON.parse(JSON.stringify(o.pkOrder)) } : {}) };
     // 保存時点の試合時刻を求め、その時刻で「停止」の 1 区間だけを持たせる
@@ -475,15 +773,54 @@
       ...(wasH2 ? { h2: true } : {}), ...(last ? { p: last } : {}) }];
     // 途中のピリオドの印も残す（h4 まで進んでいたら h2・h3 も開始済み）
     for (const k of started.slice(0, -1)) s.clock.unshift({ wall: s.clock[0].wall, t: at, rate: 0, p: k });
-    return s;
+    return T ? loadExtra(s, o, T) : s;
+  };
+  // #222 延長のある記録を読み込んだあとの合わせ（読み込みのときに 1 回だけ決める）
+  const loadExtra = (s, o, T) => {
+    // 印の無い記録（前の版の記録）: 区切りちょうどの出来事は前のピリオド・区切りちょうどの交代は区切りの交代。
+    // 区切りを過ぎた時刻は、時刻で決めて動かさない。延長の記録の時刻は、ミリ秒で丸める
+    const fix = (r) => (r.p === "h3" || r.p === "h4") && r.brk !== true && Number.isFinite(r.t) ? { ...r, t: ms(r.t) } : r;
+    const events = s.events.map((e) => fix(hasP(e) ? e
+      : { ...e, p: e.t === T.h3.start ? "h2" : e.t === T.h4.start ? "h3" : PK3[byTime(T, e.t)] }));
+    const subs = s.subs.map((x) => fix(hasP(x) ? x
+      : x.t === T.h3.start ? { ...x, p: "h3", brk: true } : x.t === T.h4.start ? { ...x, p: "h4", brk: true }
+      : { ...x, p: PK3[byTime(T, x.t)] }));
+    // 時計: 「時計合わせで付けた」の目印を落とさない（そのピリオドの印が、全部時計合わせのものなら）
+    const saved = o.clock || [];
+    let clock = s.clock.map((c) => (c.p && (c.p === "h3" || c.p === "h4") && !saved.some((q) => q.p === c.p && !q.synced)
+      ? { ...c, synced: true } : c));
+    // 保存したときに動いていたか
+    const w = o.savedAt ?? Date.now();
+    let seg = saved[0];
+    for (const c of saved) if (c.wall <= w) seg = c; else break;
+    const running = !!(seg && seg.rate && w >= saved[0].wall);
+    // 時計が区切りを過ぎているのに、開始の印が無いとき:
+    //  - 動いたまま保存したもの（自動で止まる直前）は、そのピリオドの終わりちょうどに合わせる
+    //  - 止まっていて、延長前半の開始の印も延長の記録も無いものは、後半の終わりちょうどに合わせる
+    //  - ほか（時計合わせで進めたもの）は、越えた区切りの開始の印を付ける
+    let t = clock.length ? clock[clock.length - 1].t : 0;
+    const wall = clock.length ? clock[clock.length - 1].wall : 0;
+    const has = (k) => clock.some((c) => c.p === k);
+    const add = [];
+    if (t > T.h3.start && !has("h3")) {
+      if (running || L.extraCount({ events, subs }) === 0) t = T.h3.start;
+      else add.push("h3");
+    }
+    if (t > T.h4.start && !has("h4")) {
+      if (running) t = T.h4.start;
+      else add.push("h4");
+    }
+    if (clock.length && t !== clock[clock.length - 1].t) clock = clock.map((c) => ({ ...c, t }));
+    for (const k of add) clock.push({ wall, t, rate: 0, p: k, synced: true });
+    return { ...s, clock, events: sortPlaced(T, events, false), subs: sortPlaced(T, subs, true) };
   };
 
   // 壁時計の「いま」を 1 回で取る。呼ぶたびに試合と控えを作り直す（1 回 約 20ms・控えは消すまで増える）ので、
   // 毎フレームは呼ばない
   L.stateAt = (s, wallMs) => {
     const match = L.matchOf(s);
-    const t = clamp(L.tAt(s, wallMs), 0, match.time.h2.end);
     const E = R.engine;
+    const t = clamp(L.tAt(s, wallMs), 0, E.playedRange(match).t1);     // 延長があれば、最後のピリオドの終わりまで進む
     const scenario = E.actualScenario(match);
     return { t, match, scenario, state: E.stateAt(match, scenario, t), running: L.isRunning(s) };
   };
