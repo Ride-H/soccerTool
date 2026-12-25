@@ -30,6 +30,8 @@ export const REQUIREMENTS = [
       { kind: "test", file: "cachekey.test.mjs", name: "結果が付く前に描いた時刻を、付いたあとに描き直しても、別に作った世界と同じ位置" },
       { kind: "test", file: "cachekey-exit.test.mjs", name: "中身が同じ別の物体で幾何のみモードを替えても、前のモードの結果が出ない" },
       { kind: "test", file: "cachekey-app.test.mjs", name: "短い印が同じになる別の編集でも、曲線が混ざらない" },
+      // #243 計算役を通しても、画面の側の計算と同じ世界
+      { kind: "test", file: "workercurve.test.mjs", name: "仮定を渡して返った危険度の線が、画面の側の計算と全部の点で同じ" },
     ],
   },
   {

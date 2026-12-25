@@ -20,7 +20,9 @@
 //   A2   Trusted Types を強制した組み立て（build の extra）。10 入口 × file、http 1、全画面を回すページ 1
 //   ctl  対照。出口を素通しにした組み立て（指紋は計算し直す）。印の要素が作られることを確かめる
 //   cov  A2 のページ全体で、画面へ書く所（secsites.mjs の WRITE_SITES）の呼び出しの位置ごとの実行
-//   worker 計算役。127.0.0.1 の空きポートで dist だけを返し、登録済みの試合で計算を 1 回起こす
+//   worker 計算役。127.0.0.1 の空きポートで dist だけを返し、登録済みの試合で得点・能力値・配置を画面のボタンで変える。
+//          計算役の線が、画面の側の計算と全部の点で同じことを見る（#243）。実試合の線と結果の前の線は file:// で同じ操作をした画面が、
+//          結果のあとの線は計算役に頼んだ画面が、控えを全部消してから自分の仮定で出す
 //
 // 印は中立な文字だけ（本文・" ・' ・</option> ・</textarea> ・CSS の値）。判定は
 // 「印の要素が作られない」「印の文字がそのまま見える」。
@@ -1202,6 +1204,7 @@ export const judgeNames = (res) => Object.values(res).map((r) => Array.isArray(r
   && Object.entries(r).every(([k, v]) => k === "miss" || v === true));
 
 /* ============================ 計算役 ============================ */
+// 頼みの中身のうち、残すのは試合・見方だけ（仮定の中身は読み直さない。比べる線は、画面が持っている仮定から出す）
 const WORKER_WATCH = `(() => {
   const w = window.__spw = { made: 0, ok: 0, err: 0, warn: 0, wsrc: 0, req: {}, res: {}, lat: [] };
   document.addEventListener("securitypolicyviolation", (e) => { if ((e.effectiveDirective || e.violatedDirective) === "worker-src") w.wsrc++; }, true);
@@ -1212,7 +1215,7 @@ const WORKER_WATCH = `(() => {
   window.Worker = function (u, o) {
     const x = new W0(u, o); w.made++;
     const pm = x.postMessage.bind(x);
-    x.postMessage = (m) => { if (m && m.id != null) w.req[m.id] = { m, at: performance.now() }; return pm(m); };
+    x.postMessage = (m) => { if (m && m.id != null) w.req[m.id] = { m: { matchId: m.matchId, opts: m.opts, geomOnly: m.geomOnly }, at: performance.now() }; return pm(m); };
     x.addEventListener("message", (e) => {
       const d = e.data || {}, q = w.req[d.id];
       if (q) w.lat.push(Math.round(performance.now() - q.at));
@@ -1223,60 +1226,133 @@ const WORKER_WATCH = `(() => {
   };
 })();`;
 
+// 仮定を変える操作（#243）。画面のボタンだけで行い、http と file:// で同じ順に押す。引きずらない（座標がぶれない）
+const SLIDERS_MIN = `(() => { const rs = [...document.querySelectorAll("#inspEditForm input[type=range]")]; if (!rs.length) throw new Error("no element");
+  for (const r of rs) { r.value = r.min; r.dispatchEvent(new Event("input", { bubbles: true })); } return rs.length; })()`;
+const WORKER_OPS = [
+  { op: "score", acts: [click("#shockAdd")] },
+  // 名簿の 1 番上は GK（線に効く能力が少ない）なので、2 番目
+  { op: "attr", has: "attrOverrides", acts: [click("#plist .prow:nth-child(2)"), click("#inspEditBtn"), SLIDERS_MIN, click("#edApply")] },
+  { op: "move", has: "editAnchors", acts: [click("#btnEdit"), click("#editMirror"), click("#editReplay")] },
+];
+const WORKER_STATE = `(() => { const A = globalThis.RPDX && RPDX.app; if (!A || !A.match) return "null";
+  const s = A.scenario || {}, w = window.__spw || { req: {}, res: {}, err: 0 };
+  return JSON.stringify({ match: A.match.meta.id, idle: document.querySelector("#curveStatus").textContent === "", id: s.id || null, computing: !!A.computing, outcome: !!s.outcome,
+    attrOverrides: !!s.attrOverrides, editAnchors: !!(s.editAnchors && s.editAnchors.length), asked: Object.keys(w.req).length, got: Object.keys(w.res).length + w.err }); })()`;
+// 仮定の中身を、比べるための文字にする（id は作った順の番号なので除く）
+const SCEN_TEXT = `(() => { const { id, ...s } = RPDX.app.scenario; return JSON.stringify(s, (k, v) => (v === undefined ? "(undefined)" : Object.is(v, -0) ? "(-0)" : v)); })()`;
+// 2 つの画面の仮定で違った項目の名前（値は書かない）
+export const scenDiff = (a, b) => { const out = []; const walk = (x, y, at) => { if (JSON.stringify(x) === JSON.stringify(y)) return; if (!x || !y || typeof x !== "object" || typeof y !== "object") { out.push(at); return; } const kx = Object.keys(x), ky = Object.keys(y); if (kx.join() !== ky.join() || Array.isArray(x) !== Array.isArray(y)) out.push(at + "（項目の並び）"); for (const k of new Set([...kx, ...ky])) walk(x[k], y[k], at ? at + "." + k : k); }; walk(JSON.parse(a), JSON.parse(b), ""); return out; };
+// 同じ操作が入ったか。結果（outcome）の中の数は、前に何を計算したかで変わりうる（#223 か控えの上限。訳は未確認）ので、合否に使わない。
+// outcome が片方に無い・outcome のすぐ下の項目の並びが違うのは不合格。それより中の違いは、名前だけを残す
+export const scenSame = (diffs) => diffs.flat().every((p) => p.startsWith("outcome."));
+// その画面が持っている仮定から、線を出す。控えは全部消してから（前に何を計算したかで変わらないように）
+const ownLine = (what, opts) => `(() => { const R = RPDX, m = R.app.match, sc = { ...R.app.scenario };
+  ${what === "before" ? "delete sc.outcome;" : ""}
+  for (const p of Object.values(R)) if (p && typeof p.clearCaches === "function") p.clearCaches();
+  return JSON.stringify(R.danger.curve(m, ${what === "real" ? "R.engine.actualScenario(m)" : "sc"}, ${js(opts)})); })()`;
+// 2 本の線の違い: 点の数・違う点の数・最大の差
+const lineDiff = (a, b) => {
+  let diff = 0, max = 0;
+  a.forEach((p, i) => {
+    const q = b[i];
+    if (!q || q.t !== p.t) { diff++; return; }
+    const d = Math.max(...Object.keys(p.v).map((k) => Math.abs(p.v[k] - q.v[k])));
+    if (d !== 0) { diff++; if (d > max) max = d; }
+  });
+  return { points: a.length, other: b.length, diff, max };
+};
+// 操作を順に行う。押せない・待ちきれない・仮定に入っていないときは、理由を miss に残して止める（捨てない）
+const workerOps = async (page, matchId, side, out) => {
+  const http = side === "http", run = { started: false, asked: [], texts: [] };
+  const miss = (why) => { out.miss.push(`${side} ${why}`); return run; };
+  const until = async (ms, done) => {
+    const t0 = Date.now();
+    for (;;) {
+      const s = JSON.parse(await page.eval(WORKER_STATE).catch(() => "null"));
+      if (s && done(s)) return s;
+      if (Date.now() - t0 >= ms) return null;
+      await sleep(100);
+    }
+  };
+  run.started = !!(await until(lim(20000), (s) => s.match === matchId));
+  if (!run.started) return miss("start");
+  // 始めに、実試合の線ができるまで待つ（http では、計算役の答えが届くまで）
+  let s = await until(lim(15000), (x) => x.idle && (!http || (x.asked > 0 && x.got >= x.asked)));
+  if (!s) return miss("real");
+  run.asked.push(s.asked);
+  for (const { op, has, acts } of WORKER_OPS) {
+    const t0 = Date.now(), prev = s;
+    try { for (const a of acts) await page.eval(a); } catch { return miss(`${op}: press`); }
+    // 結果を付ける計算が終わり、http では、頼んだ数だけ答えが届くまで。上限は操作ごと
+    s = await until(lim(15000) - (Date.now() - t0), (x) => x.id !== prev.id && !x.computing && x.outcome && (!http || (x.asked > prev.asked && x.got >= x.asked)));
+    if (!s) return miss(`${op}: wait`);
+    out.ops.push({ op, side, ms: Date.now() - t0 });
+    if (has && !s[has]) return miss(`${op}: ${has}`);
+    const text = await page.eval(SCEN_TEXT).catch(() => null);
+    if (!text) return miss(`${op}: text`);
+    run.asked.push(s.asked);
+    run.texts.push(text);
+  }
+  return run;
+};
+
 export const runWorker = async (browser, { html = readFileSync(distPath(), "utf8"), matchId = RPDX.data.MATCH.meta.id } = {}) => {
   const srv = await serve({ "/rpdx.html": html });
-  const out = { made: 0, ok: 0, err: 0, warn: 0, wsrc: 0, same: false, lat: [], started: false };
+  // same: 計算役の線が、画面の側で出した線と同じ／scen: 2 つの画面の仮定が、結果（outcome）の中のほかは同じ（違った項目の名前は scenDiff）／
+  // moved: 能力値と配置の操作で線が動いた
+  const out = { made: 0, ok: 0, err: 0, warn: 0, wsrc: 0, same: false, lat: [], started: false, scen: false, scenDiff: [], moved: false, miss: [], asked: [], ops: [], steps: [], lines: [] };
+  const query = `?play=0&t=1500&match=${encodeURIComponent(matchId)}`;
   try {
     const page = await browser.newPage();
-    let w = null;
+    let w = null, http = null, after = null;
     try {
       await page.send("Page.addScriptToEvaluateOnNewDocument", { source: WORKER_WATCH });
-      await page.navigate(`${srv.origin}/rpdx.html?play=0&match=${encodeURIComponent(matchId)}`);
-      const t0 = Date.now();
-      while (!out.started && Date.now() - t0 < lim(20000)) {
-        out.started = await page.eval("!!(globalThis.RPDX && RPDX.app && RPDX.app.match && RPDX.app.match.meta.id === " + js(matchId) + ")").catch(() => false);
-        if (!out.started) await sleep(100);
-      }
-      // シナリオの計算を 1 回起こす（得点の記帳 → 結果の計算）
-      await page.eval(click("#shockAdd")).catch(() => {});
-      const t1 = Date.now();
-      while (Date.now() - t1 < lim(15000)) {
-        w = JSON.parse(await page.eval("JSON.stringify(window.__spw || null)").catch(() => "null"));
-        if (w && Object.values(w.req).some((q) => q.m.scen) && Object.keys(w.res).length >= Object.keys(w.req).length && w.ok >= 2) break;
-        await sleep(200);
-      }
+      await page.navigate(`${srv.origin}/rpdx.html${query}`);
+      http = await workerOps(page, matchId, "http", out);
+      out.started = http.started; out.asked = http.asked;
+      w = JSON.parse(await page.eval("JSON.stringify(window.__spw || null)").catch(() => "null"));
+      // 結果のあとの線は、計算役に渡した物と同じ結果を持つ、この画面で出す
+      if (w && http.texts.length === WORKER_OPS.length) { const last = Math.max(...Object.keys(w.req).map(Number)); after = { id: last, text: await page.eval(ownLine("after", w.req[last].m.opts)).catch(() => null) }; }
     } finally { await page.close(); }
     if (!w) return out;
     Object.assign(out, { made: w.made, ok: w.ok, err: w.err, warn: w.warn, wsrc: w.wsrc, lat: w.lat });
-    // file:// の同じ試合で、画面側（メインスレッドの曲線計算）が出す結果と比べる
-    const fp = await browser.newPage();
+    if (http.texts.length < WORKER_OPS.length) return out;
+    // 頼みの番号の順で、どの操作の・結果を付ける前かあとかを決める（操作の 1 つ目が前、最後があと）。
+    // 得点の記帳だけは、前の線が実試合と同じ鍵なので、前の頼みが無い
+    const ids = Object.keys(w.req).map(Number).sort((a, b) => a - b);
+    const [score, attr, move] = WORKER_OPS.map((_, k) => ids.slice(http.asked[k], http.asked[k + 1]));
+    const id = { real: ids[0], score: score.at(-1), attr0: attr[0], attr1: attr.at(-1), move0: move[0], move1: move.at(-1) };
+    if (attr.length < 2 || move.length < 2 || Object.values(id).some((n) => !w.res[n])) { out.miss.push("http answers"); return out; }
+    const got = (k) => JSON.parse(w.res[id[k]]);
+    // 能力値と配置の操作で、1 つ前の操作の同じ段の線（前どうし・あとどうし）と違うこと
+    out.steps = [["attr", "before", "attr0", "real"], ["attr", "after", "attr1", "score"], ["move", "before", "move0", "attr0"], ["move", "after", "move1", "attr1"]]
+      .map(([op, at, a, b]) => ({ op, at, ...lineDiff(got(a), got(b)) }));
+    out.moved = out.steps.every((x) => x.max > 0);
+    // file:// で同じ操作をし、画面の側（計算役を使わない）で出した線と比べる
+    const tmp = mkdtempSync(join(tmpdir(), "rpdx-spw-"));
     try {
-      const tmp = mkdtempSync(join(tmpdir(), "rpdx-spw-"));
       const f = join(tmp, "rpdx.html");
       writeFileSync(f, html);
-      await fp.navigate(`${pathToFileURL(f).href}?play=0&match=${encodeURIComponent(matchId)}`);
-      const t0 = Date.now();
-      let ready = false;
-      while (!ready && Date.now() - t0 < lim(20000)) { ready = await fp.eval("!!(globalThis.RPDX && RPDX.app && RPDX.app.match)").catch(() => false); if (!ready) await sleep(100); }
-      let same = Object.keys(w.res).length > 0;
-      for (const [id, pts] of Object.entries(w.res)) {
-        const q = w.req[id].m;
-        const mine = await fp.eval(`new Promise((done) => {
-          const R = RPDX, m = R.data.MATCHES[${js(q.matchId)}];
-          if (R.danger.isGeomOnly() !== ${!!q.geomOnly}) R.danger.setGeomOnly(${!!q.geomOnly});
-          const sc = ${js(q.scen)} ? R.scenlib.parse(m, ${js(q.scen)}).scenario : R.engine.actualScenario(m);
-          if (${!!q.withOutcome} && ${js(q.scen)}) R.sim.attach(m, sc);
-          R.danger.curveAsync(m, sc, ${js(q.opts)}, null, (p) => done(JSON.stringify(p)));
-        })`).catch(() => null);
-        if (mine !== pts) same = false;
-      }
-      out.same = same;
-      rmSync(tmp, { recursive: true, force: true });
-    } finally { await fp.close(); }
+      const fp = await browser.newPage();
+      try {
+        await fp.navigate(pathToFileURL(f).href + query);
+        const file = await workerOps(fp, matchId, "file", out);
+        if (file.texts.length < WORKER_OPS.length) return out;
+        const diffs = file.texts.map((x, i) => scenDiff(http.texts[i], x)); out.scen = scenSame(diffs); out.scenDiff = WORKER_OPS.flatMap(({ op }, i) => diffs[i].map((p) => op + ": " + p));
+        for (const [op, at, k] of [["real", "real", "real"], ["move", "before", "move0"], ["move", "after", "move1"]]) {
+          if (at === "after" && (!after || after.id !== id.move1 || !after.text)) out.miss.push("http after: " + (after && after.id !== id.move1 ? "id" : "line"));
+          const mine = at === "after" ? (after && after.id === id.move1 ? after.text : null) : await fp.eval(ownLine(at, w.req[id[k]].m.opts)).catch(() => null);
+          out.lines.push({ op, at, same: mine !== null && mine === w.res[id[k]], ...(mine === null ? {} : lineDiff(got(k), JSON.parse(mine))) });
+        }
+        out.same = out.lines.every((x) => x.same);
+      } finally { await fp.close(); }
+    } finally { rmSync(tmp, { recursive: true, force: true }); }
   } finally { await srv.close(); }
   return out;
 };
-export const judgeWorker = (w) => ({ ok: w.started && w.made >= 1 && w.ok >= 1 && w.err === 0 && w.warn === 0 && w.wsrc === 0 && w.same });
+export const judgeWorker = (w) => ({ ok: w.started && w.made >= 1 && w.ok >= 1 && w.err === 0 && w.warn === 0 && w.wsrc === 0 && w.same
+  && w.miss.length === 0 && w.scen && w.moved });
 
 /* ============================ 明細の置き場所 ============================ */
 // 手元だけ。リポジトリの外で、agents という名前のフォルダの中だけに書く。CI では書かない

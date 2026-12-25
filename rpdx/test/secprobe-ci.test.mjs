@@ -139,6 +139,29 @@ test("SEC: 名前の構成は、画面を回る手順の中で失敗した段も
   assert.deepEqual(P.judgeNames({ n1: { a: true, miss: P.tourMiss(["close"]) } }), [false]);
 });
 
+test("SEC: 計算役の構成は、2 つの画面の仮定が同じかを、結果（outcome）の中のほかで決め、違った項目の名前を残す（#243）", async () => {
+  const P = await import("../tools/sec-probe.mjs");
+  const scen = () => ({
+    label: "a", attrOverrides: { JPN: { 2: { pac: 20, sta: 20 } } }, editAnchors: [{ t: 1500, team: "BRA", no: 7, x: 1, y: 2 }],
+    outcome: { sig: 1, score: { BRA: 2, JPN: 1 }, teamDelta: { JPN: { lambda: 0.1, deltaPct: "(-0)" } } },
+  });
+  const see = (edit) => { const s = scen(); edit(s); const d = P.scenDiff(JSON.stringify(scen()), JSON.stringify(s)); return [d, P.scenSame([[], d, []])]; };
+  assert.deepEqual(see(() => {}), [[], true], "同じ物は、違い 0");
+  // 結果の中の違いは、名前を残して合格
+  assert.deepEqual(see((s) => { s.outcome.teamDelta.JPN.lambda = 0.2; }), [["outcome.teamDelta.JPN.lambda"], true]);
+  assert.deepEqual(see((s) => { s.outcome.teamDelta.JPN.deltaPct = 0; }), [["outcome.teamDelta.JPN.deltaPct"], true]);
+  assert.deepEqual(see((s) => { s.outcome.score.JPN = 2; }), [["outcome.score.JPN"], true]);
+  // 編集した中身の違いと、結果が片方に無いのは不合格
+  assert.deepEqual(see((s) => { s.attrOverrides.JPN[2].sta = 21; }), [["attrOverrides.JPN.2.sta"], false]);
+  assert.deepEqual(see((s) => { s.editAnchors[0].y += 1e-9; }), [["editAnchors.0.y"], false]);
+  assert.deepEqual(see((s) => { delete s.outcome; }), [["（項目の並び）", "outcome"], false]);
+  assert.deepEqual(see((s) => { s.outcome = null; }), [["outcome"], false]);
+  assert.deepEqual(see((s) => { delete s.outcome.score; }), [["outcome（項目の並び）", "outcome.score"], false]);
+  assert.deepEqual(see((s) => { s.editAnchors = { 0: s.editAnchors[0] }; }), [["editAnchors（項目の並び）"], false]);
+});
+
+test("SEC: 計算役の構成は、条件が 1 つでも欠けたら不合格にする（#243）", async () => { const P = await import("../tools/sec-probe.mjs"); const good = { started: true, made: 1, ok: 9, err: 0, warn: 0, wsrc: 0, same: true, miss: [], scen: true, moved: true }; assert.equal(P.judgeWorker(good).ok, true); for (const bad of [{ started: false }, { made: 0 }, { ok: 0 }, { err: 1 }, { warn: 1 }, { wsrc: 1 }, { same: false }, { miss: ["http attr: wait"] }, { scen: false }, { moved: false }]) assert.equal(P.judgeWorker({ ...good, ...bad }).ok, false, Object.keys(bad)[0]); });
+
 test("SEC: 手元の明細の先頭に、木・組み立て結果・道具の指紋を書く", async () => {
   const P = await import("../tools/sec-probe.mjs");
   const h = P.detailHead({ dist: "abc", chrome: "x", env: { SEC_PROBE_TREE: "t" } });
