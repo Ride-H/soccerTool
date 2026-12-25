@@ -171,7 +171,7 @@
   /* Web Worker オフロード（#38）: core script タグ（DOM非依存の計算層）のテキストから
      Blob Worker を生成し、危険度曲線をメインスレッド外で計算する。
      Worker 不可（CSP/file制限/エラー）時は従来のチャンク計算へ自動フォールバック。
-     シナリオは scenlib で直列化して渡す — 内容ベース hash なので同一世界・同一結果。 */
+     シナリオは中身（結果も）をそのまま写して渡す — 項目を手で並べないので、増えても漏れない（#243） */
   let dWorker = null, dwSeq = 0, dwFailed = false;
   const dwCbs = new Map();
   const workerCurve = (match, sc, opts, onDone) => {
@@ -187,9 +187,9 @@ self.onmessage = (e) => {
   try {
     const R = globalThis.RPDX;
     const m = R.data.MATCHES[matchId];
+    if (!m) throw new Error("計算役の名簿に無い試合");
     if (R.danger.isGeomOnly() !== !!geomOnly) R.danger.setGeomOnly(!!geomOnly);
-    const scenario = scen ? R.scenlib.parse(m, scen).scenario : R.engine.actualScenario(m);
-    if (e.data.withOutcome && scen) R.sim.attach(m, scenario);   // outcome込みの世界を決定論再構成
+    const scenario = scen || R.engine.actualScenario(m);
     const pts = R.danger.curve(m, scenario, opts);
     postMessage({ id, pts });
   } catch (err) { postMessage({ id, error: String(err && err.message || err) }); }
@@ -216,8 +216,7 @@ self.onmessage = (e) => {
       dwCbs.set(id, onDone);
       dWorker.postMessage({
         id, matchId: match.meta.id,
-        scen: sc.actual ? null : globalThis.RPDX.scenlib.serialize(sc),
-        withOutcome: !!sc.outcome,
+        scen: sc.actual ? null : sc,
         opts: { step: opts.step || 8, includeGK: !!opts.includeGK },
         geomOnly: D.isGeomOnly(),
       });
@@ -1296,7 +1295,7 @@ self.onmessage = (e) => {
            <select class="sel" id="edDismissShape" title="10人リシェイプ" style="flex:1">
              <option value="">自動 (${F.SHAPE_LABELS[F.tenManShapeFor(E.rosterAt(App.match, activeScenario(), sel.team, App.t).shape)]})</option>
              ${["10_441","10_432","10_531"].map(k => markup`<option value="${k}">${F.SHAPE_LABELS[k]}</option>`)}
-           </select></div>` : EMPTY}<div class="chip est" style="margin-top:4px">能力値=モデル推定・編集はwhat-if（記録は不変）。位置は変わらず危険度の重みが変わります。</div>`, "inspedit");
+           </select></div>` : EMPTY}<div class="chip est" style="margin-top:4px">能力値=モデル推定・編集はwhat-if（記録は不変）。危険度の重みが変わります。持久を変えたときと、得点が変わったときは、選手の動きも変わります。</div>`, "inspedit");
     $("#inspEditForm").querySelectorAll("input[type=range]").forEach(r =>
       r.oninput = () => { $("#inspEditForm").querySelector(`[data-num="${CSS.escape(r.dataset.attr)}"]`).textContent = r.value; });
     $("#edApply").onclick = () => {
