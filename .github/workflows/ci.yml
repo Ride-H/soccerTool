@@ -3,7 +3,7 @@ name: CI & Deploy
 # ブランチモデル:
 #   main       … PR 経由のみ（保護）。CI 合格 + レビュー承認で結合 → Pages へ自動デプロイ
 #   dev        … 直接 push 可。push で即 CI。失敗時は自動で Issue フラグを立てる
-#   feature/*  … dev から機能単位で分岐。CI 合格後 dev へ PR
+#   feature/*  … dev から機能単位で分岐。いまの dev に合わせた枝なら、CI を待たずに dev へ PR。結合は、枝と PR の Test & build が 2 つとも合格のあと
 # 公開物は常にテスト通過済み（テストが落ちればデプロイされない）。
 
 on:
@@ -22,12 +22,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# 検査は 3 つ（unit・screen・smoke）に分けて同時に回し、test-build が 3 つとも合格のときだけ合格にする。
+# 検査のジョブを足すときは、test-build の needs・env・run の 3 か所にも足す（rpdx/test/ci-jobs.test.mjs が見る）
 jobs:
-  test-build:
-    name: Test & build
+  unit:
+    name: Part 1/3 - unit tests
     runs-on: ubuntu-latest
+    outputs: { dist: "${{ steps.dist.outputs.sha }}" }
     steps:
       - uses: actions/checkout@v4
+      # Node の版は、3 つのジョブで同じにそろえる
       - uses: actions/setup-node@v4
         with:
           node-version: "22"   # #153: 視覚スモークが Node 組込み WebSocket（22+）を使う
@@ -35,29 +39,10 @@ jobs:
         run: node --test rpdx/test/*.test.mjs
       - name: Build single-file HTML
         run: node rpdx/build.mjs
-      # #153: 視覚回帰ゲート — CDP 生プロトコル + Chrome for Testing（公式配布・バージョン固定）
-      # ランナー同梱 Chrome は自動更新でピクセルが漂移するため、golden の正準レンダラを固定する。
-      - name: Pin Chrome for visual gate (CfT 148.0.7778.97)
-        run: |
-          curl -sSfL -o /tmp/cft.zip https://storage.googleapis.com/chrome-for-testing-public/148.0.7778.97/linux64/chrome-linux64.zip
-          unzip -q /tmp/cft.zip -d /tmp/cft
-          echo "CHROME_BIN=/tmp/cft/chrome-linux64/chrome" >> "$GITHUB_ENV"
-      # 外から来た文字の表示の試験（SEC-01・SEC-02）。出すのは構成ごとの件数と合否だけ。
-      # Chrome が見つからなければ失敗にする（飛ばさない）。上限 45 分: 手元の全体は約 9 分。CI は、長い回で手元の約 3 倍かかる。36 分（上限の 8 割）を超える回が出たら、この上限を決め直す
-      # 中の上限（待ち・手順・起動）は sec-probe.mjs の SLACK_DEFAULT でまとめて広げる
-      - name: Browser display check
-        timeout-minutes: 45
-        run: node rpdx/tools/sec-probe.mjs
-      - name: Visual regression smoke (#153)
-        run: node rpdx/test/visual/smoke.mjs
-      # 視覚スモークの実レンダリングを常時アーカイブ（失敗時の原因調査＋golden再ベースライン素材）
-      - name: Upload visual smoke output
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: visual-smoke-out
-          path: rpdx/test/visual/out
-          if-no-files-found: ignore
+      # 3 つのジョブが組み立てた物が同じことを、test-build が比べる。dist/ のファイルが増えたら、比べる物に足す
+      - name: Record dist digest
+        id: dist
+        run: echo "sha=$(sha256sum dist/rpdx.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       # Pages 用サイトの組み立ては main への push（= PR 結合）時のみ
       - name: Assemble Pages site (index.html + dist)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -72,11 +57,92 @@ jobs:
         with:
           path: _site
 
-  # dev への push で CI が落ちたら自動でフラグ（Issue）を立てる
+  screen:
+    name: Part 2/3 - browser display
+    runs-on: ubuntu-latest
+    outputs: { dist: "${{ steps.dist.outputs.sha }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"   # #153: 視覚スモークが Node 組込み WebSocket（22+）を使う
+      - name: Build single-file HTML
+        run: node rpdx/build.mjs
+      - name: Record dist digest
+        id: dist
+        run: echo "sha=$(sha256sum dist/rpdx.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      # #153: 視覚回帰ゲート — CDP 生プロトコル + Chrome for Testing（公式配布・バージョン固定）
+      # ランナー同梱 Chrome は自動更新でピクセルが漂移するため、golden の正準レンダラを固定する。
+      - name: Pin Chrome for visual gate (CfT 148.0.7778.97)
+        run: |
+          curl -sSfL -o /tmp/cft.zip https://storage.googleapis.com/chrome-for-testing-public/148.0.7778.97/linux64/chrome-linux64.zip
+          unzip -q /tmp/cft.zip -d /tmp/cft
+          echo "CHROME_BIN=/tmp/cft/chrome-linux64/chrome" >> "$GITHUB_ENV"
+      # 外から来た文字の表示の試験（SEC-01・SEC-02）。出すのは構成ごとの件数と合否だけ。
+      # Chrome が見つからなければ失敗にする（飛ばさない）。上限 45 分: 手元の全体は約 9 分。CI は、長い回で手元の約 3 倍かかる。36 分（上限の 8 割）を超える回が出たら、この上限を決め直す
+      # 中の上限（待ち・手順・起動）は sec-probe.mjs の SLACK_DEFAULT でまとめて広げる
+      - name: Browser display check
+        timeout-minutes: 45
+        run: node rpdx/tools/sec-probe.mjs
+
+  smoke:
+    name: Part 3/3 - visual smoke
+    runs-on: ubuntu-latest
+    outputs: { dist: "${{ steps.dist.outputs.sha }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"   # #153: 視覚スモークが Node 組込み WebSocket（22+）を使う
+      - name: Build single-file HTML
+        run: node rpdx/build.mjs
+      - name: Record dist digest
+        id: dist
+        run: echo "sha=$(sha256sum dist/rpdx.html | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      # #153: 視覚回帰ゲート — CDP 生プロトコル + Chrome for Testing（公式配布・バージョン固定）
+      # ランナー同梱 Chrome は自動更新でピクセルが漂移するため、golden の正準レンダラを固定する。
+      - name: Pin Chrome for visual gate (CfT 148.0.7778.97)
+        run: |
+          curl -sSfL -o /tmp/cft.zip https://storage.googleapis.com/chrome-for-testing-public/148.0.7778.97/linux64/chrome-linux64.zip
+          unzip -q /tmp/cft.zip -d /tmp/cft
+          echo "CHROME_BIN=/tmp/cft/chrome-linux64/chrome" >> "$GITHUB_ENV"
+      - name: Visual regression smoke (#153)
+        run: node rpdx/test/visual/smoke.mjs
+      # 視覚スモークの実レンダリングを常時アーカイブ（失敗時の原因調査＋golden再ベースライン素材）
+      - name: Upload visual smoke output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-smoke-out
+          path: rpdx/test/visual/out
+          if-no-files-found: ignore
+
+  # まとめ。main の保護は、この名前だけを見る。前のジョブが落ちても飛ばさずに動かし、自分で赤にする（飛ばした検査は合格に数えられるため）
+  test-build:
+    name: Test & build
+    needs: [unit, screen, smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every check to succeed
+        env:
+          UNIT: ${{ needs.unit.result }}
+          SCREEN: ${{ needs.screen.result }}
+          SMOKE: ${{ needs.smoke.result }}
+          D1: ${{ needs.unit.outputs.dist }}
+          D2: ${{ needs.screen.outputs.dist }}
+          D3: ${{ needs.smoke.outputs.dist }}
+        run: |
+          if [ "$UNIT/$SCREEN/$SMOKE" != "success/success/success" ]; then echo "::error::not all succeeded: unit=$UNIT screen=$SCREEN smoke=$SMOKE"; exit 1; fi
+          if [ -z "$D1" ] || [ "$D1" != "$D2" ] || [ "$D1" != "$D3" ]; then echo "::error::dist differs: unit=${D1:0:12} screen=${D2:0:12} smoke=${D3:0:12}"; exit 1; fi
+          echo "all succeeded"
+
+  # dev への push で CI が落ちたら自動でフラグ（Issue）を立てる（続けて push して取り消された回では立てない）
   flag-dev-failure:
     name: Flag dev failure
     needs: test-build
-    if: always() && failure() && github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    if: always() && !cancelled() && failure() && github.event_name == 'push' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-latest
     steps:
       - name: Open / update failure flag issue

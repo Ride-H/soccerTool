@@ -13,7 +13,7 @@ feature/*  ──PR──►  dev  ──PR──►  main  ──►  GitHub Pa
 |---|---|---|---|
 | **main** | 直接 push 禁止（PR のみ） | PR で必須・合格必須 | **CI 合格 + レビュー承認** |
 | **dev** | 直接 push 可 | push で即実行・失敗は自動フラグ Issue | — |
-| **feature/\*** | 直接 push 可（粗いコミット可） | push で即実行 | CI 合格後 **dev へ PR** |
+| **feature/\*** | 直接 push 可（粗いコミット可） | push で即実行 | 枝と PR の `Test & build` が 2 つとも合格したら **dev** へ結合（くわしくは下の 4） |
 
 - `main` への直接 push・force push・ブランチ削除は保護ルールで禁止。
 - `main` の結合は必ず PR 経由で、`Test & build` チェック合格 + 1 承認が必要。
@@ -33,7 +33,8 @@ node rpdx/build.mjs
 # 3) push → CI 実行
 git push -u origin feature/<短い説明>
 
-# 4) CI 合格後、dev へ PR
+# 4) dev へ PR（枝がいまの dev に合っていれば、CI を待たずに開いてよい）
+#    結合は、枝と PR の Test & build が 2 つとも合格し、dev の CI も合格しているとき（Part 1/3〜3/3 の合格だけでは結合しない）
 gh pr create --base dev --head feature/<短い説明>
 
 # 5) dev で束ねてから、main へ PR（レビュー + CI 合格で結合 → 自動デプロイ）

@@ -686,6 +686,7 @@ export const REQUIREMENTS = [
       { kind: "test", file: "secscan.test.mjs", name: "外とのやり取りの口は決まった所だけで、数も決まっている" },
       { kind: "tool", cmd: "rpdx/tools/sec-probe.mjs" },
       { kind: "test", file: "secprobe-ci.test.mjs" },
+      { kind: "test", file: "ci-jobs.test.mjs" },
     ],
     note: "画面へ書くのは RPDX.markup の口だけ（値の位置を見分けて変換し、色と数は決まった形だけ）。"
       + "形の決まった欄は 5 つの入口で確かめ、合わない文書は理由を示して断る。断った端末内の保存は元のまま書き出せる",
@@ -702,6 +703,7 @@ export const REQUIREMENTS = [
       { kind: "test", file: "secscan.test.mjs", name: "外とのやり取りの口は決まった所だけで、数も決まっている" },
       { kind: "tool", cmd: "rpdx/tools/sec-probe.mjs" },
       { kind: "test", file: "secprobe-ci.test.mjs" },
+      { kind: "test", file: "ci-jobs.test.mjs" },
     ],
     note: "単一ファイルの <meta> に読み込みの制限（Content Security Policy）を入れる。スクリプトと style 要素は組み立て時の指紋だけを許し、"
       + "通信・画像・フォント・埋め込みはすべて断る。計算役は blob: だけ",

@@ -6,43 +6,20 @@ import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { stepsOf } from "./ci-steps.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CMD = "node rpdx/tools/sec-probe.mjs";
 
-// test-build ジョブの手順を、上から順に { name, run, text } で取り出す（依存なしの行読み）
-const stepsOf = (yml, job) => {
-  const lines = yml.split(/\r?\n/);
-  const start = lines.findIndex((l) => l === `  ${job}:`);
-  assert.ok(start >= 0, `${job} ジョブが無い`);
-  let end = lines.findIndex((l, i) => i > start && /^ {2}\S/.test(l));
-  if (end < 0) end = lines.length;
-  const body = lines.slice(start + 1, end);
-  const steps = [];
-  for (const l of body) {
-    if (/^ {6}- /.test(l)) steps.push([l]);
-    else if (steps.length && (/^ {8}/.test(l) || l.trim() === "")) steps.at(-1).push(l);
-    else if (steps.length && /^ {6}#/.test(l)) continue;
-  }
-  return steps.map((ls) => {
-    const text = ls.join("\n");
-    const name = (text.match(/^\s*-?\s*name:\s*(.+)$/m) || [])[1] || "";
-    const runOne = text.match(/^\s*-?\s*run:[ \t]+([^|\s].*)$/m);
-    const runBlock = text.match(/^\s*-?\s*run:[ \t]*\|[ \t]*\n((?: {10,}.*\n?)*)/m);
-    const run = runOne ? runOne[1].trim() : runBlock ? runBlock[1].split("\n").map((s) => s.trim()).filter(Boolean).join("\n") : "";
-    return { name: name.trim(), run, text };
-  });
-};
-
 const yml = readFileSync(join(repo, ".github", "workflows", "ci.yml"), "utf8");
-const steps = stepsOf(yml, "test-build");
+const steps = stepsOf(yml, "screen");
 const at = (pred) => steps.findIndex(pred);
 
 test("SEC: 表示の試験の道具がある", () => {
   assert.ok(existsSync(join(repo, "rpdx", "tools", "sec-probe.mjs")));
 });
 
-test("SEC: CI の test-build が表示の試験を 1 回だけ、そのままのコマンドで走らせる", () => {
+test("SEC: CI の画面の検査のジョブが表示の試験を 1 回だけ、そのままのコマンドで走らせる", () => {
   const hits = steps.filter((s) => s.run.includes("sec-probe"));
   assert.equal(hits.length, 1, "表示の試験の手順は 1 つ");
   assert.equal(hits[0].run, CMD, "コマンドに何も足さない（|| true などで失敗を消さない）");
@@ -57,15 +34,13 @@ test("SEC: 表示の試験の失敗を握りつぶさない（続行・条件・
   assert.doesNotMatch(yml, /SEC_PROBE_/, "手元向けの切り替え（明細・一部だけ・別の組み立て）を CI で使わない");
 });
 
-test("SEC: 表示の試験は Chrome を固定したあと、視覚スモークの前に走る", () => {
+test("SEC: 表示の試験は Chrome を固定したあとに走る", () => {
   const probe = at((x) => x.run === CMD);
   const build = at((x) => x.run === "node rpdx/build.mjs");
   const pin = at((x) => /CHROME_BIN=/.test(x.run));
-  const smoke = at((x) => x.run === "node rpdx/test/visual/smoke.mjs");
-  assert.ok(build >= 0 && pin >= 0 && smoke >= 0, "組み立て・Chrome の固定・視覚スモークの手順がある");
+  assert.ok(build >= 0 && pin >= 0, "組み立て・Chrome の固定の手順がある");
   assert.ok(build < probe, "組み立てのあと");
   assert.ok(pin < probe, "Chrome を固定したあと（見つからなければ失敗にする）");
-  assert.ok(probe < smoke, "視覚スモークの前");
 });
 
 // CI に出すのは、構成ごとの件数と合否だけ（失敗したときも、構成・件数・手元で回し直すコマンドだけ）
