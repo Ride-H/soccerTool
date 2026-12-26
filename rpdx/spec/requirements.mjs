@@ -731,6 +731,8 @@ export const REQUIREMENTS = [
       { kind: "test", file: "secscan.test.mjs", name: "外から読む所が一覧（EXTERNAL_READS）と一致し、通る確認が書いてある" },
       { kind: "test", file: "inputs.test.mjs", name: "アプリが書き出したもの（書く側の関数から作った、省いた形・空の形を含む）を 1 件も断らない" },
       { kind: "test", file: "inputs.test.mjs", name: "PK の蓄積: 合わない記録は表示からだけ除き、足すときは元の文字列を 1 バイトも変えない" },
+      { kind: "test", file: "inputs.test.mjs", name: "陣形の数は 1 チーム 200 個まで: 超える文書は、どちらの形・どちらのチームでも、数の入った訳 1 つで断る" },
+      { kind: "test", file: "subsedit.test.mjs", name: "陣形を足す: 200 個の仮定の後ろに足すと、数の入った訳で断り、もらった仮定をそのまま返す。足したあとに 200 個までなら通る" },
       { kind: "test", file: "markup.test.mjs", name: "書いてよい要素は決まった 14 種だけで、注釈や宣言も書けない" },
       { kind: "test", file: "markup.test.mjs", name: "固定部分の最後が < なら例外にする" },
       { kind: "test", file: "secscan.test.mjs", name: "書き込み口と style は、決まった名前と決まった形でだけ使う" },

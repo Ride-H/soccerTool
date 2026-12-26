@@ -4,6 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
 import { RPDX, MATCH, MATCHES } from "./load.mjs";
 
 const { engine: E, subs: S, scenlib: SCN, opponent: OPP } = RPDX;
@@ -180,4 +181,78 @@ test("相手への対策案: 返す仮定の中身が、前と同じ", () => {
     "wc2026-final-esp-arg ESP": "9db954a4f9f601a9", "wc2026-final-esp-arg ARG": "171d217bd44421b7",
     "wc2026-sf-fra-esp FRA": "c658239a0563ad8e", "wc2026-sf-fra-esp ESP": "ea6711d90dd64826",
   });
+});
+
+/* ---- #314 陣形の数は、始めの陣形を含めて 1 チーム 200 個まで ---- */
+const TPL = RPDX.generic.templateMatch(), at80 = S.minuteToT(TPL, 80);
+// 見本は、数を字で書いて自分で並べる（withFormation で作らない）。いちばん後ろの陣形は 80 分
+const crowded = (n) => {
+  const p = TPL.teams.TMA.phases[0], sc = S.fromActual(TPL, "陣形の数");
+  sc.lineup = { TMA: { phases: Array.from({ length: n }, (_, i) => ({ from: (at80 * i) / (n - 1), shape: p.shape, assign: { ...p.assign } })) } };
+  return sc;
+};
+const countOf = (r) => r.scenario.lineup.TMA.phases.length;
+const FULL = (n) => `これ以上、陣形を足せません（1 チーム ${n} 個まで）。作戦盤の下の一覧で、要らない陣形を ✕ で消してください`;
+
+test("陣形を足す: 200 個の仮定の後ろに足すと、数の入った訳で断り、もらった仮定をそのまま返す。足したあとに 200 個までなら通る", () => {
+  const add = (sc, min) => S.withFormation(TPL, sc, "TMA", min, "442");
+  const full = crowded(200), before = JSON.stringify(full), no = add(full, 85);
+  assert.equal(no.validation.ok, false, "201 個目を断る");
+  assert.deepEqual(no.validation.errors, [FULL(200)]);
+  assert.equal(no.scenario, full, "同じ物体を返す");
+  assert.equal(JSON.stringify(full), before, "中身も変えない");
+  const last = add(crowded(199), 85);
+  assert.ok(last.validation.ok, `199 個に足す: ${last.validation.errors}`);
+  assert.equal(countOf(last), 200);
+  // 足したあとに残る数で見る: 前の時刻は後ろが消える・0 分は 1 つになる・いちばん後ろと同じ時刻は置き替わる
+  for (const [min, want] of [[40, (n) => n < 200], [0, (n) => n === 1], [80, (n) => n === 200]]) {
+    const r = add(full, min);
+    assert.ok(r.validation.ok, `${min} 分: ${r.validation.errors}`);
+    assert.ok(want(countOf(r)), `${min} 分: ${countOf(r)} 個`);
+  }
+  // できた 200 個は、書き出して開ける
+  const back = SCN.parseBundle(TPL, SCN.serializeBundle(TPL, last.scenario, null));
+  assert.ok(!back.error && back.validation.ok, back.error);
+  assert.equal(JSON.stringify(back.scenario.lineup), JSON.stringify(last.scenario.lineup));
+  assert.equal(countOf({ scenario: SCN.parse(TPL, SCN.serialize(last.scenario)).scenario }), 200);
+  // 数は、入口の確認と同じ 1 つの値を、呼ぶ時に読む
+  const real = RPDX.inputs, five = crowded(5);
+  RPDX.inputs = { ...real, LIMITS: { ...real.LIMITS, phases: 5 } };
+  try {
+    const r = add(five, 85);
+    assert.equal(r.validation.ok, false, "小さくした数で断る");
+    assert.deepEqual(r.validation.errors, [FULL(5)]);
+    assert.ok(add(crowded(4), 85).validation.ok);
+  } finally { RPDX.inputs = real; }
+  assert.ok(add(five, 85).validation.ok, "戻すと通る");
+});
+
+test("陣形の数の上限は、画面と、追加時間を全部 30 分にした試合で作れるいちばん多い数より大きい（その場で数え直す）", () => {
+  const G = RPDX.generic, made = (o) => G.createMatch({ ...G.template(), ...o });
+  const LONG = made({ extra: true, added1: 30, added2: 30, added3: 30, added4: 30 });
+  // 分の欄に入る数を早い順に入れたときに、置ける違う時刻の数（始めの陣形を足す）
+  const timesOf = (m) => { const at = new Map(); for (let min = 1; min <= 400; min++) { const t = S.minuteToT(m, min); if (t > 1 && !at.has(t)) at.set(t, min); } return [...at.values()]; };
+  const list = [...Object.values(MATCHES), made({}), made({ extra: true }), made({ added1: 30, added2: 30 }), made({ extra: true, added1: 30, added2: 30 }), LONG];
+  const most = list.map((m) => 1 + timesOf(m).length), long = most.at(-1);
+  assert.equal(Math.max(...most), long, "いちばん多いのは、追加時間を全部 30 分にした試合");
+  assert.ok(long < 200 && long < RPDX.inputs.LIMITS.phases, `作れる数 ${most}`);
+  // その 1 つだけは、本当に足して確かめる
+  let sc = S.fromActual(LONG, "数え直し");
+  timesOf(LONG).forEach((min, i) => {
+    const r = S.withFormation(LONG, sc, "TMA", min, i % 2 ? "442" : "433");
+    assert.ok(r.validation.ok, `${min} 分: ${r.validation.errors}`);
+    sc = r.scenario;
+  });
+  assert.equal(sc.lineup.TMA.phases.length, long, "数え上げた数と同じ");
+});
+
+test("陣形の並びを書く所は、決まった 8 か所だけ（増える所が増えたら、上限を通すかを見る）", () => {
+  const root = new URL("../", import.meta.url), got = [];
+  for (const dir of ["src", "app"]) for (const f of readdirSync(new URL(`${dir}/`, root)).filter((x) => x.endsWith(".mjs") && !x.startsWith("data_match")).sort())
+    for (const line of readFileSync(new URL(`${dir}/${f}`, root), "utf8").split("\n"))
+      if (/\.phases\s*(?:\?\?|\|\|)?=(?!=)|\bphases["']?\s*:(?!\s*PHASES_MAX\b)|\bphases\.(?:push|unshift|splice)\(|\bphases\.length\s*=(?!=)/.test(line.replace(/\/\/.*$/, ""))) got.push(`${dir}/${f} ${line.trim()}`);
+  assert.deepEqual(got.map((x) => x.replace(/^(\S+ ).*?((?:team\.|lu\.)?phases)(\s*[:=]\s*|\.\w+\().*$/, "$1$2$3").trim()), [
+    "src/generic.mjs phases:", "src/generic.mjs team.phases =",
+    "src/subs.mjs phases:", "src/subs.mjs phases:", "src/subs.mjs lu.phases =", "src/subs.mjs lu.phases =", "src/subs.mjs lu.phases.push(", "src/subs.mjs lu.phases =",
+  ], got.join("\n"));
 });

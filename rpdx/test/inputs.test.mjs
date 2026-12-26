@@ -1002,3 +1002,66 @@ test("ライブの記録の保存時刻は有限の数（無しを許す）で�
     assert.equal(RPDX.live.fromObj(o), null, "形が合わなければ戻さない");
   }
 });
+
+/* ================= #314 陣形の数（1 チーム 200 個まで） ================= */
+// 見本は、数を字で書いて自分で並べる（上限の値も、陣形を足す関数も使わない。調べる物で見本を作らないため）
+const rowsOf = (m, k, n) => {
+  const p = m.teams[k].phases[0], last = E.playedRange(m).t1 - 60;
+  return Array.from({ length: n }, (_, i) => ({ from: i ? (last * i) / n : 0, shape: p.shape, assign: { ...p.assign } }));
+};
+const withRows = (m, counts) => {
+  const sc = S.fromActual(m, "陣形の数");
+  sc.lineup = Object.fromEntries(Object.entries(counts).map(([k, n]) => [k, { phases: rowsOf(m, k, n) }]));
+  return sc;
+};
+const FORMS = [
+  ["まとめた形", "bundle", (m, sc) => JSON.parse(SCN.serializeBundle(m, sc, null)), (m, doc) => SCN.parseBundle(m, JSON.stringify(doc)), (doc) => doc.overrides.lineup, "overrides.lineup"],
+  ["短い形", "scenario", (m, sc) => JSON.parse(SCN.serialize(sc)), (m, doc) => SCN.parse(m, JSON.stringify(doc)), (doc) => doc.u, "u"],
+];
+// 読んだ物の中身（id は作った順の番号なので除く）
+const readBare = (r) => JSON.stringify({ error: r.error, scenario: r.scenario && { ...r.scenario, id: null }, validation: r.validation, frame: r.frame });
+
+test("陣形の数は 1 チーム 200 個まで: 超える文書は、どちらの形・どちらのチームでも、数の入った訳 1 つで断る", () => {
+  const m = G.templateMatch();
+  for (const [name, kind, write, read, lineupOf, place] of FORMS) for (const k of ["TMA", "TMB"]) {
+    const doc = write(m, withRows(m, { [k]: 201 })), why = (n) => `${place}.${k}.phases: 陣形の数が多すぎます（${n} 個。1 チーム 200 個まで）`;
+    assert.equal(lineupOf(doc)[k].phases.length, 201, "見本の数");
+    assert.deepEqual(I[kind](doc), { ok: false, errors: [why(201)] }, `${name} ${k}`);
+    let got; try { got = read(m, doc).error; } catch (e) { got = e.message; }
+    assert.equal(got, PREFIX + why(201), `${name} ${k}: 読み込みの入口`);
+    // 中身が全部壊れていても、数の訳 1 つだけ
+    lineupOf(doc)[k].phases = Array.from({ length: 350 }, () => 0);
+    assert.deepEqual(I[kind](doc), { ok: false, errors: [why(350)] }, `${name} ${k}: 中身の壊れた物`);
+  }
+});
+
+test("陣形の数がちょうど 200 個の文書は、確認を外したときと同じ仮定になり、書き出してもう 1 度開ける（両チームとも 200 個でも）", () => {
+  const m = G.templateMatch(), t1 = E.playedRange(m).t1;
+  for (const [name, , write, read] of FORMS) for (const counts of [{ TMA: 200 }, { TMA: 200, TMB: 200 }]) {
+    const what = `${name} ${JSON.stringify(counts)}`, doc = write(m, withRows(m, counts));
+    let r; assert.doesNotThrow(() => { r = read(m, doc); }, what);
+    assert.ok(!r.error && r.validation.ok, `${what}: ${r.error}`);
+    const free = withoutInputCheck(() => read(m, doc));
+    assert.equal(readBare(r), readBare(free), `${what}: 仮定の中身`);
+    for (const k of Object.keys(counts)) assert.equal(r.scenario.lineup[k].phases.length, 200, what);
+    const places = (sc) => { E.clearCaches(); return JSON.stringify(Array.from({ length: 8 }, (_, i) => E.teamKeys(m).map((k) => E.rosterAt(m, sc, k, (t1 * (i + 0.5)) / 8)))); };
+    assert.equal(places(r.scenario), places(free.scenario), `${what}: 8 つの時刻の並び`);
+    const again = read(m, write(m, r.scenario));
+    assert.ok(!again.error && again.validation.ok, `${what}: もう 1 度`);
+    assert.equal(JSON.stringify(again.scenario.lineup), JSON.stringify(r.scenario.lineup), `${what}: もう 1 度の中身`);
+  }
+});
+
+test("陣形の数の上限より少ない物は変わらない（収録した試合・ひな形・書き出しの見本・相手への案の読み戻しが、確認を外したときと同じ）", () => {
+  const T = G.templateMatch(), seen = [];
+  const both = (name, read) => { assert.equal(readBare(read()), readBare(withoutInputCheck(read)), name); seen.push(name); };
+  for (const [name, kind, doc] of writerOutputs()) {
+    const text = JSON.stringify(doc);
+    if (kind === "scenario") { const m = Object.values(MATCHES).find((x) => name.includes(x.meta.id)) ?? T; both(name, () => SCN.parse(m, text)); }
+    if (kind === "bundle") { const m = doc.customMatch ? G.createMatch(doc.customMatch) : MATCHES[doc.match] ?? T; both(name, () => SCN.parseBundle(m, text)); }
+  }
+  for (const m of [...Object.values(MATCHES), T]) for (const k of E.teamKeys(m)) for (const p of RPDX.opponent.counterPlans(m, k)) for (const [form, , write, read] of FORMS) {
+    const doc = write(m, p.scenario); both(`相手への案 ${m.meta.id} ${k} ${p.id} ${form}`, () => read(m, doc));
+  }
+  assert.ok(seen.length > 60 && seen.some((x) => x.startsWith("相手への案")), `見本 ${seen.length} 件`);
+});
