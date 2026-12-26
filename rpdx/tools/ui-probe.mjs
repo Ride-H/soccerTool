@@ -68,6 +68,10 @@ const SCENES = [
   { name: "危険度タイムライン", open: `document.querySelector("#tlToggle").click(), "ok"`, mustSee: ["#btnPlay"] },
   { name: "選手インスペクタ", open: `document.querySelector("#inspector").classList.add("open"), "ok"`, mustSee: ["#inspClose"] },
   { name: "ライブ実況バー", open: `document.querySelector("#btnLive").click(), "ok"`, mustSee: ["#liveStart", "#liveUndo"] },
+  // 編集とライブは同時に開かない（#208）。帯が重なると、どちらかが押せなくなる
+  { name: "編集を開いてからライブを開く", open: `(document.querySelector("#btnEdit").click(), document.querySelector("#btnLive").click(), "ok")`,
+    mustSee: ["#liveStart", "#liveUndo"], holdName: "編集",
+    hold: `JSON.stringify(document.querySelector("#editBar").classList.contains("open") ? ["ライブを開いても、編集が開いたまま"] : [])` },
   { name: "PK コース記録", open: `(document.querySelector("#btnLive").click(), document.querySelector("#livePk").click(), "ok")`,
     mustSee: ["#pkGrid", "#pkOk", "#pkNg"] },
   // 端末の保存を読み込めなかったときの選択の箱（SEC-01）。通常の起動では出ないので、読めない保存を入れてから出す。
@@ -214,12 +218,12 @@ export const MIN_TARGET = 44, MIN_FONT = 11, MIN_CONTRAST = 4.5, MIN_CONTRAST_LG
 export const KNOWN_UNSEEN = {};
 
 // 1 画面ぶんの判定。返値 { name, targets, texts, findings[] }
-const judge = (name, data, extra = []) => {
+const judge = (name, data, extra = [], holdName = "選択の箱") => {
   const findings = [], known = [];
   const seen = new Set();
   const add = (msg) => { if (!seen.has(msg)) { seen.add(msg); findings.push(msg); } };
   if (data.missing) add("測る範囲が無い: 画面に出ていない");
-  for (const m of extra) add(`選択の箱: ${m}`);
+  for (const m of extra) add(`${holdName}: ${m}`);
   for (const t of data.targets) {
     const cr = ratio(t.fg, t.bg);
     if (Math.min(t.w, t.h) < MIN_TARGET) add(`標的が小さい: 「${t.label}」 ${t.w}×${t.h}px（基準 ${MIN_TARGET}）`);
@@ -262,7 +266,7 @@ export const uiProbe = async ({ url = URL_, width = W, height = H, scene = "", t
     const extra = sc.hold ? JSON.parse(await p.evaluate(sc.hold)) : [];
     await sleep(450);
     if (sc.hold) for (const m of JSON.parse(await p.evaluate(sc.hold))) if (!extra.includes(m)) extra.push(m);
-    results.push(judge(sc.name, JSON.parse(await p.evaluate(probeFor(sc.mustSee, sc.scope))), extra));
+    results.push(judge(sc.name, JSON.parse(await p.evaluate(probeFor(sc.mustSee, sc.scope))), extra, sc.holdName));
     if (sc.close) { await p.evaluate(sc.close); await sleep(200); }
   }
   await p.dispose(); await b.close();

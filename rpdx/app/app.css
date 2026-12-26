@@ -84,7 +84,7 @@ button, select, input, textarea { font-family: inherit; color: inherit; }
 .btn.gold { border-color: var(--gold-line); color: var(--gold-bright); }
 .btn.gold:hover { background: var(--gold-wash); }
 .btn.danger { border-color: rgba(232,71,59,.4); color: var(--crit-t); }
-.btn:disabled { opacity: .4; cursor: not-allowed; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
 .chip {
   display: inline-flex; align-items: center; gap: 5px;
   border-radius: 99px; padding: 2px 9px; font-size: 10px; font-weight: 700;
@@ -554,7 +554,7 @@ input[type="text"]:focus, input[type="search"]:focus, textarea:focus { border-co
 #liveTeams .btn.on { border-width: 2px; }
 /* スタンドで読む前提なので、ライブバー内の補助文字は小さくしない（実測で 9〜10px だった） */
 #liveBar .eyebrow { font-size: 12px; letter-spacing: .04em; }
-#liveLog { min-height: 18px; font-size: 12px; line-height: 1.5; }
+#liveLog { flex: none; min-height: 18px; font-size: 12px; line-height: 1.5; }
 #liveSubPick { display: flex; flex-direction: column; gap: 6px; }
 #liveSubPick .hint { font-size: 12px; }
 .live-nums { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -727,6 +727,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   body.pk-mode #liveTeams { display: none; }                    /* PK 戦のチームは、蹴る順で決まる */
   body.pk-mode #liveHead { flex: 0 0 auto; flex-wrap: nowrap; overflow-x: auto; }
   body.pk-mode #liveHead > * { flex: 0 0 auto; }
+  body.pk-mode #liveState { max-width: 19em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* 長い知らせは「…」で切り、ボタンを遠くへ押し出さない */
   body.pk-mode #pkPanel { margin-top: 0; padding-top: 0; border-top: 0; }
   body.pk-mode #pkKind { float: left; margin: 0 12px 0 0; }     /* 「1 本目」「PK取消」と同じ段に置く */
   body.pk-mode .pk-head { margin-bottom: 4px; min-height: 44px; }

@@ -461,6 +461,7 @@ test("#297 横向き: ⚙ 📈・ライブの帯・PK 戦の画面の、効く�
     assert.match(v("liveBar", "left", pk), /8px/); assert.match(v("liveBar", "right", pk), /8px/);
     assert.equal(v("liveTeams", "display", pk), "none", `${at}: PK 戦では、チームの段を出さない（格子の高さが足りなくなる）`);
     assert.equal(v("liveTeams", "display"), "flex", `${at}: ふだんは、チームの段が出る`);
+    assert.deepEqual([v("liveState", "max-width", pk), v("liveState", "max-width"), cssValue(rules, { id: "liveState" }, "max-width", tall, pk), cssValue(rules, { id: "liveState" }, "max-width", desk, pk)], ["19em", null, null, null], `${at}: PK 戦の長い知らせは、横向きだけ「…」で切る`);
     const c = (cls, prop, st) => cssValue(rules, { cls: [cls] }, prop, env, st);
     assert.deepEqual(["pk-cols", "pk-pre", "pk-main"].map((x) => c(x, "display", pk)), ["grid", "block", "flex"], `${at}: PK 戦は列に並べる`);
     assert.deepEqual(["pk-cols", "pk-pre", "pk-main"].map((x) => c(x, "display")), ["contents", "contents", "contents"], `${at}: 試合中の PK は、いまの並び`);
@@ -478,6 +479,7 @@ test("#297 横向き: ⚙ 📈・ライブの帯・PK 戦の画面の、効く�
     assert.equal(cssValue(rules, { id }, "display", tall, { insp: true }), "flex", `縦 ${id}: 隠さない`);
   }
   assert.equal(cssValue(rules, { id: "liveBar" }, "width", desk, { body: ["pk-mode"] }), "min(560px, 92vw)");
+  for (const env of [tall, desk, { w: 320, h: 568 }, ...LAND_SIZES.map(([w, h]) => ({ w, h }))]) for (const body of [[], ["live-on"], ["live-on", "pk-mode"]]) assert.deepEqual(["flex", "flex-shrink", "flex-basis"].map((p) => cssValue(rules, { id: "liveLog", cls: ["hint"] }, p, env, { body })), ["none", null, null], `${env.w}×${env.h} ${body}: 知らせを縮ませない（帯がいっぱいのとき、2 行目からが箱の外へ出て、見える所まで送れない）`);
 });
 
 test("#297 横向き: 編集の間だけ得点板を出さず、編集の帯は左右の ≡ ◫ を避ける", () => {
