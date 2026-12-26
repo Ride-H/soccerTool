@@ -4,12 +4,23 @@
 // ここは src を読み込まない（どの世界で動かすかは、呼ぶ側が fresh で渡す）。
 import { driver, posAt, gapOf, fnv, worldDigest, timesOf, plainLiveCases, liveCaseValue, buildLive } from "./live222.mjs";
 
+// 1 つ目の合わない所で止めるか。true にするのは firstBad だけ（いまの src を見る live222.test.mjs は、いつも終わりまで見る）
+let stopAtFirst = false;
+class Stop extends Error {}
 const col = () => {
   const bad = [];
+  if (stopAtFirst) bad.push = (x) => { bad[bad.length] = x; throw new Stop(bad[0]); };      // 積んでから投げる（途中の catch に飲まれても、一覧に残る）
   const same = (a, b) => Object.is(a, b) || JSON.stringify(a) === JSON.stringify(b);
   return { bad,
     eq: (got, want, what) => { if (!same(got, want)) bad.push(`${what}: ${JSON.stringify(got)} ≠ ${JSON.stringify(want)}`); },
     ok: (cond, what) => { if (!cond) bad.push(what); } };
+};
+// 確かめを、1 つ目の合わない所まで動かす。返すのは、その文（例外で止まったときは例外の文）。合わない所が無ければ null。同期の確かめだけ
+export const firstBad = (run) => {
+  stopAtFirst = true;
+  try { const bad = run(); return bad.length > 0 ? bad[0] : null; }
+  catch (e) { return e instanceof Stop ? e.message : `例外: ${e && e.message}`; }
+  finally { stopAtFirst = false; }
 };
 const disp = (R, m, t) => R.engine.clockAt(m, t).disp;
 const cfgX = (R, more) => ({ ...R.generic.template(), extra: true, ...more });
