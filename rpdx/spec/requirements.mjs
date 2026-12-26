@@ -710,12 +710,18 @@ export const REQUIREMENTS = [
   /* ---------------- まだ検証手段が無いもの（意図的に可視化） ---------------- */
   {
     id: "UX-01", area: "ux", status: "held", issue: 105,
-    text: "スマホ幅・タッチ端末で、全画面のタップ標的が 44px 以上・文字 11px 以上・コントラスト AA を満たす",
+    text: "スマホ（縦・横向き）のタッチ端末で、全画面のタップ標的が 44px 以上・文字 11px 以上・コントラスト AA を満たす（縦の「編集」は #274、縦の時間軸の速さは #207 まで除く）",
     source: "issue#105",
-    checks: [{ kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" }],
+    checks: [
+      { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
+      { kind: "test", file: "uicontract.test.mjs", name: "編集の間だけ得点板を出さず、編集の帯は左右の ≡ ◫ を避ける" },
+      { kind: "test", file: "uicontract.test.mjs", name: "縦の画面・パソコン・タブレットでは、足した決まりが 1 つも当たらない" },
+      { kind: "test", file: "uicontract.test.mjs", name: "端に付く物は全部、余白の分だけ内へ入る" },
+    ],
     note: "8 画面を pointer:coarse / hover:none を再現して実測。147 件 → 0 件。"
       + "ピンチズーム/2本指パンは実装済み。#195: 画面ごとに「開いた目的を果たす操作部」を宣言し、"
-      + "スクロールせずに見えていることまで見る（一覧はスクロールしてよい／操作盤はさせない）",
+      + "スクロールせずに見えていることまで見る（一覧はスクロールしてよい／操作盤はさせない）。"
+      + "#297: 横向き（高さ 460px 以下・指）は、幅の広い機種もスマホの並びにする。--w=844 --h=390 と --w=932 --h=430 でも測る",
   },
   {
     id: "UX-02", area: "ux", status: "waived",

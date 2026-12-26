@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-mraHO7MrcfQ99bCpJieANdLbyhql/ePuAK1l2+P7hs8=' 'sha256-kizPNNO2l5T4J+ibilprNb3GtaGMIOvLTHUECJmskY8='; style-src 'unsafe-inline'; style-src-elem 'sha256-ohHcd+ZTgd2d/oUDIyZF4mzLinBOO96kd14unue4Bpg='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-mraHO7MrcfQ99bCpJieANdLbyhql/ePuAK1l2+P7hs8=' 'sha256-kizPNNO2l5T4J+ibilprNb3GtaGMIOvLTHUECJmskY8='; style-src 'unsafe-inline'; style-src-elem 'sha256-OJ3NR4rU0UFgIi71yxA1HVZfc+1oHzekG1Ee8bb8Ynk='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <script>window.__rpdxCsp=0;document.addEventListener("securitypolicyviolation",function(e){window.__rpdxCsp++;try{console.warn("CSP",e.violatedDirective,e.blockedURI)}catch(_){}});</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RPD-X | 日本 × ブラジル 2026 — D²-Field 戦術解析</title>
@@ -37,6 +37,8 @@
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", system-ui, sans-serif;
   --r: 12px;
+  /* 画面の端の余白（切り欠きなど）。値が入るのは、横向きのスマホだけ（ファイルの終わり） */
+  --saL: 0px; --saR: 0px; --saB: 0px;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; overflow: hidden; }
@@ -434,7 +436,8 @@ body.showkeys #keyhelp { display: block; }
   #dockL, #dockR { width: 284px; }
   #inspector { right: 12px; bottom: 300px; }
 }
-@media (max-width: 860px) {
+/* スマホの並び。幅の広い機種の横向きも、低い高さと「指」で同じ並びにする（マウスの低い窓は変えない・#297） */
+@media (max-width: 860px), (max-height: 460px) and (pointer: coarse) {
   /* ドック=全高ドロワー: 開いたら前面(z30)＋背景を暗転して読みやすく（設定・危険度・ロスターへ到達） */
   .dock { z-index: 30; }
   #dockL, #dockR { top: 8px; bottom: 8px; width: min(370px, 94vw); }
@@ -474,7 +477,7 @@ body.showkeys #keyhelp { display: block; }
   #toasts { z-index: 33; }
 }
 /* 横向き・低い画面高: 上部を間引き、帯をさらに圧縮して重なりを解消 */
-@media (max-width: 900px) and (max-height: 460px) {
+@media (max-width: 900px) and (max-height: 460px), (max-height: 460px) and (pointer: coarse) {
   #statusband { display: none; }
   #scoreboard { top: 6px; }
   #tlCanvas { height: 60px; }
@@ -592,6 +595,8 @@ input[type="text"]:focus, input[type="search"]:focus, textarea:focus { border-co
 
 /* ---------- PK コース記録（#189） ---------- */
 #pkPanel { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+/* 横向きのスマホの PK 戦で列に並べるための入れ物。ほかでは、無いのと同じ（#297） */
+.pk-cols, .pk-pre, .pk-main { display: contents; }
 .pk-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .pk-head .spacer { flex: 1; }
 .pk-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
@@ -638,7 +643,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
 
 /* =========================================================================
    #105 タッチ端末（指で操作する端末）向けの上書き。
-   **ファイル末尾に置くこと**: 同じ詳細度の指定が後ろにあると後勝ちで無効化される
+   **この後ろに置いてよいのは、横向きのスマホのまとまりだけ**: 同じ詳細度の指定が後ろにあると後勝ちで無効化される
    （実測: .momo-row .mv の 10.5px がここより後ろにあり、11px 指定が効いていなかった）。
    ========================================================================= */
 @media (pointer: coarse) {
@@ -677,6 +682,80 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   body:has(#inspector.open) #viewToggle, body:has(#inspector.open) #tlToggle {
     bottom: auto; top: 96px;
   }
+}
+
+/* =========================================================================
+   #297 横向きのスマホ（低い高さ・指）。並びは上の「スマホの並び」と同じで、ここは違う所だけ。
+   **ファイルのいちばん後ろに、1 つだけ置くこと**: 幅 900px 以上の指定と、タッチ端末の指定に勝つため。
+   幅の下限は、縦の画面で文字のキーボードが出て低くなったときに、横向きと読まないため。
+   ========================================================================= */
+@media (min-width: 561px) and (max-height: 460px) and (pointer: coarse) {
+  :root {
+    --saL: env(safe-area-inset-left, 0px);
+    --saR: env(safe-area-inset-right, 0px);
+    --saB: env(safe-area-inset-bottom, 0px);
+  }
+  /* 端に付く物を、余白の分だけ内へ入れる */
+  #toggleL { left: calc(12px + var(--saL)); }
+  #toggleR { right: calc(12px + var(--saR)); }
+  #tlToggle { left: calc(8px + var(--saL)); bottom: calc(8px + var(--saB)); }
+  #viewToggle { right: calc(8px + var(--saR)); bottom: calc(8px + var(--saB)); }
+  #dockL, #dockR { bottom: calc(8px + var(--saB)); }
+  #dockL { left: calc(8px + var(--saL)); transform: translateX(calc(-100% - 12px - var(--saL))); }
+  #dockR { right: calc(8px + var(--saR)); transform: translateX(calc(100% + 12px + var(--saR))); }
+  #timelineWrap, #inspector { left: calc(8px + var(--saL)); right: calc(8px + var(--saR)); bottom: calc(8px + var(--saB)); }
+  #viewbar { left: calc(8px + var(--saL)); right: calc(8px + var(--saR)); bottom: calc(56px + var(--saB)); }
+  /* 時間軸の頭: 速さの 5 つを縮ませない（切れた物は指で送れない）。凡例は残りの幅に置き、入らない分は横に送る（段の数は、下の行） */
+  #speedGrp { flex: 0 0 auto; }
+  #tlLegend { flex: 1 0 210px; gap: 2px 12px; margin-top: 0; }
+  #tlLegend > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* 知らせの字は 1 行のまま凡例の後ろへ（細ると 1 字ずつ縦に並び、頭が伸びて線が切れる）。凡例は 2 段に固定し、左の列に 2 チームを並べる */
+  #curveStatus { order: 1; flex: 0 0 auto; white-space: nowrap; letter-spacing: 0; }
+  #tlLegend { display: grid; grid-template-rows: auto auto; grid-auto-flow: column; justify-content: start; }
+  #editBar { margin-left: var(--saL); margin-right: var(--saR); }
+  .modal-back { padding-left: calc(16px + var(--saL)); padding-right: calc(16px + var(--saR)); padding-bottom: calc(6vh + var(--saB)); }
+
+  /* ライブの帯は、幅の広い機種でも左右いっぱい。上の端は、余白が在っても動かさない（⚙ 📈 の下に入れない） */
+  #liveBar {
+    left: calc(8px + var(--saL)); right: calc(8px + var(--saR)); bottom: calc(8px + var(--saB));
+    width: auto; max-height: calc(62vh - var(--saB));
+  }
+  #liveEvents .btn { flex: 1 1 44%; }
+
+  /* ⚙ 📈: ライブの間は、帯の上の端より上へ。選手の欄は画面のほとんどを覆うので、開いている間は出さない */
+  body.live-on #viewToggle, body.live-on #tlToggle,
+  body:has(#inspector.open) #viewToggle, body:has(#inspector.open) #tlToggle { bottom: auto; top: 60px; }
+  body:has(#inspector.open) #viewToggle, body:has(#inspector.open) #tlToggle { display: none; }
+
+  /* PK 戦（全画面）: 左 = 蹴る前の記録（送る）／真ん中 = コース／右 = ○ と ✕。
+     高さは、上と下の端で決める（100vh は、見える高さより大きいことがある） */
+  body.pk-mode #liveBar {
+    left: calc(8px + var(--saL)); right: calc(8px + var(--saR)); top: 56px; bottom: calc(8px + var(--saB));
+    width: auto; max-height: none; transform: none; gap: 4px; padding: 4px 12px;
+  }
+  body.pk-mode #liveTeams { display: none; }                    /* PK 戦のチームは、蹴る順で決まる */
+  body.pk-mode #liveHead { flex: 0 0 auto; flex-wrap: nowrap; overflow-x: auto; }
+  body.pk-mode #liveHead > * { flex: 0 0 auto; }
+  body.pk-mode #pkPanel { margin-top: 0; padding-top: 0; border-top: 0; }
+  body.pk-mode #pkKind { float: left; margin: 0 12px 0 0; }     /* 「1 本目」「PK取消」と同じ段に置く */
+  body.pk-mode .pk-head { margin-bottom: 4px; min-height: 44px; }
+  body.pk-mode #pkOrder { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.pk-mode #pkScore { font-size: 11px; line-height: 1.2; letter-spacing: 0; }   /* 長いチーム名でも、頭の段を高くしない。点数が消えるので「…」では切らない */
+  body.pk-mode #pkUndo { flex: 0 0 auto; white-space: nowrap; }
+  body.pk-mode .pk-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 10px; clear: both; }
+  body.pk-mode .pk-pre { display: block; contain: size; overflow-y: auto; overscroll-behavior: contain; }   /* 高さは、右のコースに合わせる */
+  body.pk-mode .pk-main { display: flex; gap: 8px; }
+  body.pk-mode #pkGrid { flex: 1 1 auto; min-width: 0; min-height: 0; margin-top: 0; gap: 3px; padding: 2px; }
+  body.pk-mode #pkGrid .cell { min-height: 44px; }
+  body.pk-mode .pk-main .pk-row { flex: 0 0 auto; flex-direction: column; flex-wrap: nowrap; align-items: stretch; margin-top: 0; }
+  body.pk-mode .pk-main .pk-res { flex: 1 1 auto; justify-content: center; }
+
+  /* 編集の帯: 上の端の真ん中に在る得点板と、左右の ≡ ◫ を避けて、ボタンを 1 段に並べる（#274 で帯を下へ移すまで） */
+  body:has(#editBar.open):not(.pk-mode) #scoreboard { display: none; }
+  #editBar { flex-wrap: wrap; justify-content: center; gap: 4px; padding: 3px 60px; }
+  #editBar .est { display: none; }
+  #editBar .btn { flex: 0 0 auto; justify-content: center; min-width: 44px; padding: 6px; white-space: nowrap; }
+  #editAnalysis { display: block; flex: 0 1 auto; min-width: 0; overflow-x: auto; white-space: nowrap; }   /* 1 段。長い文は横に送って読む */
 }
 
 </style>
@@ -936,6 +1015,9 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
       <span class="spacer"></span>
       <button class="btn live-btn" id="pkUndo" aria-label="直前の PK 記録を取り消す（undo penalty）">↩ PK取消</button>
     </div>
+    <!-- 横向きのスマホの PK 戦だけ、列に並べる入れ物（#297）。ほかの画面では display: contents = 無いのと同じ -->
+    <div class="pk-cols">
+    <div class="pk-pre">
     <div class="pk-row" id="pkOrderRow" role="group" aria-label="蹴る順番（kicking order）">
       <span class="eyebrow">蹴る順番</span>
       <button class="btn pk-b" id="pkOrderAdd" aria-label="いま選んでいる選手を順番の最後に足す">＋ この選手</button>
@@ -959,10 +1041,14 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
       <button class="btn pk-b" data-pkgk="R" aria-label="GKは右へ動いた">右</button>
       <button class="btn pk-b" data-pkgk="S" aria-label="GKは動かなかった">静止</button>
     </div>
+    </div>
+    <div class="pk-main">
     <div id="pkGrid" role="group" aria-label="コース（ゴールマウスの 3×3・course）"></div>
     <div class="pk-row" role="group" aria-label="結果（result）">
       <button class="btn pk-res" id="pkOk" aria-label="決まった（scored）">○ 決まった</button>
       <button class="btn pk-res" id="pkNg" aria-label="止められた・外れた（no goal）">✕ 止/外</button>
+    </div>
+    </div>
     </div>
     <div class="pk-row" id="pkScope" role="group" aria-label="集計の範囲（tally scope）">
       <span class="eyebrow">見る範囲</span>
