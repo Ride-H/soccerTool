@@ -52,6 +52,13 @@
   let GEOM_ONLY = false;
   D.setGeomOnly = (v) => { GEOM_ONLY = !!v; D.clearCaches(); };
   D.isGeomOnly = () => GEOM_ONLY;
+  // #285 fn の間だけモードを替えて計算し、必ず元へ戻す。控えは消さない（控えの鍵にモードが入っているため）。
+  // 中で setGeomOnly を呼ばない・中で待たない（タイマーなどの続きは、元のモードで動いてしまう）
+  D.withGeom = (geom, fn) => {
+    const was = GEOM_ONLY;
+    GEOM_ONLY = !!geom;
+    try { return fn(); } finally { GEOM_ONLY = was; }
+  };
   const influence = (p) => GEOM_ONLY ? 7.0 : 5.5 + (p.attrs ? p.attrs.pac / 100 : 0.75) * 3;
 
   // セル支配率: 攻撃側スコア / (攻+守)
@@ -449,10 +456,13 @@
     return pts;
   };
   // 非同期チャンク版（UI用: フレームを塞がない）
+  // #304 始めのモード（opts.geomOnly。書かなければ、呼んだときのモード）で、最後まで計算し、そのモードの鍵で控える。
+  // 途中でモードを替えても、1 本の曲線に 2 つのモードの値が混ざらない。
   D.curveAsync = (match, scenario, opts, onProgress, onDone) => {
     scenario = scenario || E.actualScenario(match);
     const step = opts.step || 6;
-    const key = curveKey(match, scenario, step, opts);
+    const geom = opts.geomOnly ?? GEOM_ONLY;
+    const key = D.withGeom(geom, () => curveKey(match, scenario, step, opts));
     if (curveCache.has(key)) { onDone(curveCache.get(key)); return; }
     // 始めの写しで最後まで計算し、始めの鍵で控える（#216）。途中で元のシナリオに結果が付いても、
     // 前半と後半で別の世界の値が混ざらない。
@@ -463,12 +473,14 @@
     let t = range.t0;
     const chunk = () => {
       const t1 = Math.min(t + 180, range.t1);
-      for (; t <= t1; t += step) {
-        const ix = D.indexAt(match, scenario, t, opts);
-        const v = {};
-        for (const k of keys) v[k] = ix[k].total;
-        pts.push({ t, v });
-      }
+      D.withGeom(geom, () => {
+        for (; t <= t1; t += step) {
+          const ix = D.indexAt(match, scenario, t, opts);
+          const v = {};
+          for (const k of keys) v[k] = ix[k].total;
+          pts.push({ t, v });
+        }
+      });
       onProgress && onProgress(t / range.t1);
       if (t <= range.t1) setTimeout(chunk, 0);
       else { curveCache.set(key, pts); onDone(pts); }

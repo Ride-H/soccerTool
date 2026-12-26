@@ -108,7 +108,7 @@
   // 前進蓄積した格子を築き、任意時刻は2点線形補間 — スクラブ完全一致。
   const strainCache = new Map();
   const strainGrid = (match, scenario) => {
-    const key = E.cacheKey(match, scenario);
+    const key = `${E.cacheKey(match, scenario)}|g${D.isGeomOnly() ? 1 : 0}`;   // #285 モードでも分ける
     if (strainCache.has(key)) return strainCache.get(key);
     const pts = D.curve(match, scenario, { step: 8, includeGK: false });
     const keys = E.teamKeys(match);
