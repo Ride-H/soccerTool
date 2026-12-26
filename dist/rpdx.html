@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-XgRViDaZnpX1C72KpX/N68pFNefE3Qa1P/b4eejfBEs=' 'sha256-FlY5/jshN1TQMvm7Tv26ri9pxu5t4g4spiUvOz/v+CM='; style-src 'unsafe-inline'; style-src-elem 'sha256-IcSK6aMQlDJdlFPxqrJ3kIlH3L9EytAdhZ++v2BI7xw='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-i4OgEZ8x9D4NE6WKqCAppHX0nHv0KECznfDR9Hza3ig=' 'sha256-FlY5/jshN1TQMvm7Tv26ri9pxu5t4g4spiUvOz/v+CM='; style-src 'unsafe-inline'; style-src-elem 'sha256-IcSK6aMQlDJdlFPxqrJ3kIlH3L9EytAdhZ++v2BI7xw='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <script>window.__rpdxCsp=0;document.addEventListener("securitypolicyviolation",function(e){window.__rpdxCsp++;try{console.warn("CSP",e.violatedDirective,e.blockedURI)}catch(_){}});</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RPD-X | 日本 × ブラジル 2026 — D²-Field 戦術解析</title>
@@ -1299,6 +1299,7 @@ window.addEventListener("error", (e) => {
   const CTRL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
   const cps = (s) => { let n = 0; for (const _ of s) n++; return n; };      // コードポイントで数える
   const NAME_MAX = 100, FREE_MAX = 500, MIN_MAX = 20;
+  const PHASES_MAX = 200;                                        // 1 チームの陣形の数（始めの陣形を含む。#314）
   const HEX6 = /^#[0-9A-Fa-f]{6}$/;
   const CODE = /^[\p{L}\p{N}]{1,6}$/u;
   const EV_TYPES = new Set(["kickoff", "halftime", "fulltime", "goal", "shot", "corner", "yellow", "red",
@@ -1495,6 +1496,8 @@ window.addEventListener("error", (e) => {
       // 陣形の区切りは 1 つ以上（空の並びは検証で落ちる。以前から）
       const phases = list(at(q, "phases"), x.phases, true);
       if (Array.isArray(x.phases) && !x.phases.length) e(at(q, "phases"), "ありません");
+      // 多すぎる物は、中身を 1 つずつ見る前に断る（#314）
+      if (phases.length > PHASES_MAX) return e(at(q, "phases"), `陣形の数が多すぎます（${phases.length} 個。1 チーム ${PHASES_MAX} 個まで）`);
       phases.forEach((ph, i) => {
         const r = at(at(q, "phases"), i);
         if (!isObj(ph)) return e(r, "オブジェクトではありません");
@@ -1754,7 +1757,7 @@ window.addEventListener("error", (e) => {
       if (v == null) c.errors.push("名前: ありません"); else c.text("名前", v, NAME_MAX);
       return { ok: c.errors.length === 0, errors: c.errors };
     },
-    LIMITS: Object.freeze({ name: NAME_MAX, free: FREE_MAX, minute: MIN_MAX }),
+    LIMITS: Object.freeze({ name: NAME_MAX, free: FREE_MAX, minute: MIN_MAX, phases: PHASES_MAX }),
   };
 })();
 
@@ -6673,6 +6676,9 @@ window.addEventListener("error", (e) => {
     const next = S.fork(match, scenario);
     const lu = ensureLineup(match, next, team);
     const t = Math.max(0, S.minuteToT(match, min));
+    // #314: 足したあとに残る数で見る（t 以降は消えるので）。読み込みで断る数と同じ値を使う — 開けない物を作らせない
+    const most = R.inputs.LIMITS.phases;
+    if (t > 1 && lu.phases.filter(ph => ph.from < t).length + 1 > most) return { scenario, validation: { ok: false, errors: [`これ以上、陣形を足せません（1 チーム ${most} 個まで）。作戦盤の下の一覧で、要らない陣形を ✕ で消してください`], info: {} } };
     const roster = E.rosterAt(match, next, team, Math.max(t, 0.01));
     const T = match.teams[team];
     // 現在の11人 → 新シェイプへ役割適合の貪欲割当

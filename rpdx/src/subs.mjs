@@ -332,6 +332,9 @@
     const next = S.fork(match, scenario);
     const lu = ensureLineup(match, next, team);
     const t = Math.max(0, S.minuteToT(match, min));
+    // #314: 足したあとに残る数で見る（t 以降は消えるので）。読み込みで断る数と同じ値を使う — 開けない物を作らせない
+    const most = R.inputs.LIMITS.phases;
+    if (t > 1 && lu.phases.filter(ph => ph.from < t).length + 1 > most) return { scenario, validation: { ok: false, errors: [`これ以上、陣形を足せません（1 チーム ${most} 個まで）。作戦盤の下の一覧で、要らない陣形を ✕ で消してください`], info: {} } };
     const roster = E.rosterAt(match, next, team, Math.max(t, 0.01));
     const T = match.teams[team];
     // 現在の11人 → 新シェイプへ役割適合の貪欲割当

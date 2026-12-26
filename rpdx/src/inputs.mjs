@@ -20,6 +20,7 @@
   const CTRL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
   const cps = (s) => { let n = 0; for (const _ of s) n++; return n; };      // コードポイントで数える
   const NAME_MAX = 100, FREE_MAX = 500, MIN_MAX = 20;
+  const PHASES_MAX = 200;                                        // 1 チームの陣形の数（始めの陣形を含む。#314）
   const HEX6 = /^#[0-9A-Fa-f]{6}$/;
   const CODE = /^[\p{L}\p{N}]{1,6}$/u;
   const EV_TYPES = new Set(["kickoff", "halftime", "fulltime", "goal", "shot", "corner", "yellow", "red",
@@ -216,6 +217,8 @@
       // 陣形の区切りは 1 つ以上（空の並びは検証で落ちる。以前から）
       const phases = list(at(q, "phases"), x.phases, true);
       if (Array.isArray(x.phases) && !x.phases.length) e(at(q, "phases"), "ありません");
+      // 多すぎる物は、中身を 1 つずつ見る前に断る（#314）
+      if (phases.length > PHASES_MAX) return e(at(q, "phases"), `陣形の数が多すぎます（${phases.length} 個。1 チーム ${PHASES_MAX} 個まで）`);
       phases.forEach((ph, i) => {
         const r = at(at(q, "phases"), i);
         if (!isObj(ph)) return e(r, "オブジェクトではありません");
@@ -475,6 +478,6 @@
       if (v == null) c.errors.push("名前: ありません"); else c.text("名前", v, NAME_MAX);
       return { ok: c.errors.length === 0, errors: c.errors };
     },
-    LIMITS: Object.freeze({ name: NAME_MAX, free: FREE_MAX, minute: MIN_MAX }),
+    LIMITS: Object.freeze({ name: NAME_MAX, free: FREE_MAX, minute: MIN_MAX, phases: PHASES_MAX }),
   };
 })();

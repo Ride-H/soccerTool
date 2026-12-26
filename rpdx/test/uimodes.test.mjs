@@ -198,6 +198,9 @@ const studied = (b, pick = "甲") => {
 const look = (b) => ({ id: b.App.match.meta.id, t: b.App.t, label: b.App.scenario && b.App.scenario.label, list: b.App.scenarios.map((x) => x.label), tab: b.App.rosterTab, zone: b.App.zoneView, cam: b.App.camPreset,
   chips: b.$("#scenarioChips").outer, tabs: b.$("#rosterTabs").outer, plist: b.$("#plist").outer, zones: b.$("#zoneViewBtns").outer, phases: b.$("#fmPhases").outer, subs: b.$("#subList").outer, sel: b.$("#matchSel").value,
   cams: b.all("#viewbar .cam").filter((x) => x.classList.contains("on")).map((x) => x.dataset.cam), outcome: b.$("#outcomePanel").style.display });
+// 陣形の数の見本（#314）。数を渡して、自分で並べる
+const rowsOf = (m, k, n) => { const p = m.teams[k].phases[0]; return Array.from({ length: n }, (_, i) => ({ from: i * 25, shape: p.shape, assign: { ...p.assign } })); };
+const crowded = (n) => { const m = MATCHES[BRA], sc = S.fromActual(m, "陣形の数"); for (const k of m.teamOrder) sc.subs[k] = []; sc.lineup = { BRA: { phases: rowsOf(m, "BRA", n) } }; return sc; };
 const same = (K, got, want, what) => { for (const k of Object.keys(want)) K.eq(got[k], want[k], `${what}・${k}`); };
 const gone = (K, b, what) => {
   K.eq([b.p.liveState.session, b.shown("#liveBar"), b.document.body.classList.contains("live-on"), b.$("#btnEdit").getAttribute("aria-disabled")], [null, false, false, null], `${what}: ライブが残っていない`);
@@ -577,6 +580,53 @@ Object.assign(CHECKS, {
     b = recorded(src, { phone: true }); openEdit(b, "JPN", 15); b.press("#edDismiss"); on(b, "toggleL", "名簿が閉じているスマホの退場 → 名簿を開くボタン");
     return K.bad;
   },
+  // 18 陣形の数（#314）: 外から入る 6 つの道
+  crowd(src) {
+    const K = col(), WHY = "BRA.phases: 陣形の数が多すぎます（201 個。1 チーム 200 個まで）", count = (b, k = "BRA") => b.App.scenario?.lineup?.[k]?.phases.length;
+    const bundle = (n) => SCN.serializeBundle(MATCHES[BRA], crowded(n), null), short = (n) => SCN.serialize(crowded(n));
+    // 1・2 共有リンク（起動の知らせは、読み込み画面が消えるときに出る）
+    const link = (q) => { const b = boot(src, { search: `?play=0&match=${BRA}${q}` }), box = b.$("#toasts"), put = box.append, said = []; box.append = function (...c) { said.push(...c.map((x) => x.textContent)); return put.apply(this, c); }; b.toasts(); return [b, said]; };
+    const plain = look(link("")[0]);
+    for (const [what, q, doc, head] of [["共有リンク data", "data", bundle, "共有リンクのデータを読み込めませんでした: "], ["共有リンク scenario", "scenario", short, "共有リンクのシナリオを読み込めませんでした: "]]) {
+      const [no, said] = link(`&${q}=${encodeURIComponent(doc(201))}`);
+      K.ok(said.length === 1 && said[0].includes(head) && said[0].includes(WHY), `${what}: 知らせ 1 つ: ${said}`);
+      K.ok(no.text("#bundleMsg").includes(WHY), `${what}: 欄の 1 行: ${no.text("#bundleMsg")}`);
+      K.ok(no.App.match === MATCHES[BRA] && !no.App.scenario?.lineup, `${what}: 中身を入れずに開く`); same(K, look(no), plain, what);
+      const [yes, quiet] = link(`&${q}=${encodeURIComponent(doc(200))}`); K.eq([count(yes), quiet], [200, []], `${what}: 200 個は開く`);
+    }
+    // 3・4・5 ファイルを選ぶ・落とす・端末から復元
+    const drop = (b, text) => { for (const f of b.$("#modalCustom").on.drop) f({ preventDefault() {}, dataTransfer: { files: [{ text, name: "x.json" }] } }); };
+    for (const [what, go] of [["ファイルを選ぶ", (b, x) => b.file(x)], ["ファイルを落とす", drop], ["端末から復元", (b, x) => { b.store.set(SCEN_LS, x); b.press("#btnCustom"); b.press("#bundleRestore"); }]]) {
+      let b = studied(recorded(src)); const m = b.App.match, sc = b.App.scenario, bare0 = JSON.stringify(sc), before = look(b), kept = bundle(201);
+      b.store.set(SCEN_LS, "前の保存"); go(b, kept);
+      K.ok(b.text("#bundleMsg").includes(`overrides.lineup.${WHY}`), `${what}: 訳: ${b.text("#bundleMsg")}`);
+      K.ok(b.App.match === m && b.App.scenario === sc && JSON.stringify(sc) === bare0, `${what}: 試合と仮定は同じ物体`); same(K, look(b), before, what); K.eq(b.toasts(), [], `${what}: ほかの知らせは出ない`);
+      const back = what === "端末から復元"; K.eq([b.store.get(SCEN_LS) === (back ? kept : "前の保存"), !!b.p.holds.scenario, b.shown("#bundleHold")], [true, back, back], `${what}: 端末の保存と、書き出すか破棄するか`);
+      b = studied(recorded(src)); go(b, bundle(200)); K.eq([count(b), b.toasts().length, b.p.holds.scenario], [200, 1, null], `${what}: 200 個は開く`);
+    }
+    // 6 ライブの「続きから」
+    const live = () => { const b = recorded(src); b.press("#btnLive"); b.press("#liveStart"); b.goal(); b.press("#liveStart"); b.toasts(); return b; };
+    const saved = (b, n) => { const o = JSON.parse(b.saved()), [k] = b.App.match.teamOrder; o.overrides.lineup = { [k]: { phases: rowsOf(b.App.match, k, n) } }; return [JSON.stringify(o), k]; };
+    let b = live(); const [bad, k] = saved(b, 201), m = b.App.match, s = b.p.liveState.session, t = b.App.t; b.store.set(LIVE_LS, bad); b.press("#liveResume");
+    K.ok(b.log().includes(WHY.replace("BRA", k)), `続きから: 訳: ${b.log()}`);
+    K.eq([b.App.match === m, b.p.liveState.session === s, s.events.length, b.App.t, b.saved() === bad, !!b.p.holds.live, b.shown("#liveHold")], [true, true, 1, t, true, true, true], "続きから: いまの記録・試合・時刻・端末の保存が残る");
+    b = live(); const before = b.p.liveState.session; b.store.set(LIVE_LS, saved(b, 200)[0]); b.press("#liveResume");
+    K.eq([b.p.liveState.session !== before, b.p.liveState.session.events.length, b.p.holds.live, b.log().startsWith("前回の続きから復帰しました")], [true, 1, null, true], `続きから: 200 個は開く: ${b.log()}`);
+    return K.bad;
+  },
+  // 19 陣形の数（#314）: 「陣形を適用」
+  full(src) {
+    const K = col(), b = recorded(src), TEAM = "BRA"; b.file(SCN.serializeBundle(MATCHES[BRA], crowded(200), null)); b.press(b.all("#rosterTabs button").find((x) => x.textContent.includes(MATCHES[BRA].teams[TEAM].name)) ?? b.all("#rosterTabs button")[0]); b.toasts();
+    K.eq([b.App.rosterTab, b.App.scenario?.lineup?.[TEAM]?.phases.length], [TEAM, 200], "押す前: 開いている名簿の札と、200 個のチームが同じ");
+    const sc = b.App.scenario, list = [...b.App.scenarios], bare0 = JSON.stringify(sc), chips = b.$("#scenarioChips").outer;
+    b.$("#fmShape").value = "442"; b.$("#fmMin").value = "89"; b.press("#fmApply");
+    K.eq([b.toasts(), b.kinds], [["これ以上、陣形を足せません（1 チーム 200 個まで）。作戦盤の下の一覧で、要らない陣形を ✕ で消してください"], ["error"]], "赤い知らせは 1 つ");
+    K.ok(b.App.scenario === sc && JSON.stringify(sc) === bare0, "仮定は同じ物体・中身も同じ");
+    K.eq([b.App.scenarios.length, b.App.scenarios.every((x, i) => x === list[i]), b.$("#scenarioChips").outer], [list.length, true, chips], "仮定の札の数と中身");
+    b.press("#btnCustom"); b.press("#bundleStore"); const c = recorded(src, { store: b.store }); c.press("#btnCustom"); c.press("#bundleRestore");
+    K.eq([c.App.scenario?.lineup?.[TEAM]?.phases.length, c.p.holds.scenario], [200, null], "そのまま書き出した物が開ける");
+    return K.bad;
+  },
 });
 
 test("#208 ライブ: 開いて得点を入れて閉じると、開く前の試合・時刻・仮定・名簿の札・目線・画角に、画面ごと戻る", () => { assert.deepEqual(CHECKS.back(UI), []); });
@@ -598,3 +648,5 @@ test("#266 選手の編集: 開いたときの試合・仮定・選手と 1 つ�
 test("#266 選手の編集: 退場は、札・入る時刻・知らせの 3 つが同じ時刻になる", () => { assert.deepEqual(CHECKS.dismiss(UI), []); });
 test("#266 選手の編集: ふつうの適用・リセット・退場でできる仮定は、前の版と同じ", () => { assert.deepEqual(CHECKS.usual(UI), []); });
 test("#208・#266 閉じたあとのフォーカスが、画面に見えている続きの場所へ移る", () => { assert.deepEqual(CHECKS.focus(UI), []); });
+test("#314 陣形の数: 200 個を超える物は、6 つの道のどれでも訳を出して開かず、いまの試合・仮定・記録・端末の保存が変わらない。200 個は開く", () => { assert.deepEqual(CHECKS.crowd(UI), []); });
+test("#314 陣形の数: 「陣形を適用」で 200 個を超えるときは、赤い知らせを 1 つ出し、仮定が変わらない", () => { assert.deepEqual(CHECKS.full(UI), []); });
