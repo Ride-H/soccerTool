@@ -263,6 +263,9 @@
       <span class="spacer"></span>
       <button class="btn live-btn" id="pkUndo" aria-label="直前の PK 記録を取り消す（undo penalty）">↩ PK取消</button>
     </div>
+    <!-- 横向きのスマホの PK 戦だけ、列に並べる入れ物（#297）。ほかの画面では display: contents = 無いのと同じ -->
+    <div class="pk-cols">
+    <div class="pk-pre">
     <div class="pk-row" id="pkOrderRow" role="group" aria-label="蹴る順番（kicking order）">
       <span class="eyebrow">蹴る順番</span>
       <button class="btn pk-b" id="pkOrderAdd" aria-label="いま選んでいる選手を順番の最後に足す">＋ この選手</button>
@@ -286,10 +289,14 @@
       <button class="btn pk-b" data-pkgk="R" aria-label="GKは右へ動いた">右</button>
       <button class="btn pk-b" data-pkgk="S" aria-label="GKは動かなかった">静止</button>
     </div>
+    </div>
+    <div class="pk-main">
     <div id="pkGrid" role="group" aria-label="コース（ゴールマウスの 3×3・course）"></div>
     <div class="pk-row" role="group" aria-label="結果（result）">
       <button class="btn pk-res" id="pkOk" aria-label="決まった（scored）">○ 決まった</button>
       <button class="btn pk-res" id="pkNg" aria-label="止められた・外れた（no goal）">✕ 止/外</button>
+    </div>
+    </div>
     </div>
     <div class="pk-row" id="pkScope" role="group" aria-label="集計の範囲（tally scope）">
       <span class="eyebrow">見る範囲</span>

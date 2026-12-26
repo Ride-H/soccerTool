@@ -32,6 +32,8 @@ const RESET = `(() => {
   q("#inspector") && q("#inspector").classList.remove("open");
   const lb = q("#liveBar");
   if (lb && getComputedStyle(lb).display !== "none" && q("#btnLive")) q("#btnLive").click();
+  // 編集は、ライブを閉じたあとに閉じる。残すと、次の画面に編集の帯が重なる
+  if (q("#editBar") && q("#editBar").classList.contains("open") && q("#editExit")) q("#editExit").click();
   return "ok";
 })()`;
 
@@ -58,6 +60,8 @@ function holdScene(name, box, open, after = "") {
 
 const SCENES = [
   { name: "分析画面（初期表示）", open: `"ok"` },
+  // land: 幅が高さより大きいときだけ測る。縦の編集の帯は、まだ基準に届かない（#274 で直して、land を外す）
+  { name: "編集の帯（横向き）", land: true, open: `document.querySelector("#btnEdit").click(), "ok"`, mustSee: ["#editSave", "#editExit"] },
   { name: "左の引き出し（設定・危険度）", open: `document.querySelector("#toggleL").click(), "ok"` },
   { name: "右の引き出し（名簿・配置）", open: `document.querySelector("#toggleR").click(), "ok"` },
   { name: "表示切替バー", open: `document.querySelector("#viewToggle").click(), "ok"`, mustSee: ["#viewbar .cam"] },
@@ -249,6 +253,7 @@ export const uiProbe = async ({ url = URL_, width = W, height = H, scene = "", t
   const results = [];
   for (const sc of SCENES) {
     if (scene && !sc.name.includes(scene)) continue;
+    if (sc.land && width <= height) continue;
     await p.evaluate(RESET);
     await sleep(250);
     const okOpen = await p.evaluate(`(() => { try { return ${sc.open}; } catch (e) { return "skip:" + e.message; } })()`);
@@ -268,6 +273,7 @@ export const uiProbe = async ({ url = URL_, width = W, height = H, scene = "", t
 if (import.meta.url === `file://${process.argv[1]}`) {
   const results = await uiProbe({ url: URL_, width: W, height: H, scene: only });
   console.log(`# 画面の実測（${W}×${H}・タッチ端末・${results.length} 画面）`);
+  if (W <= H) console.log("編集の帯は見ていない（#274 で外す）");
   let total = 0;
   for (const r of results) {
     if (r.skipped) { console.log(`\n## ${r.name}\n  — この画面は出せませんでした（${r.skipped}）`); continue; }
