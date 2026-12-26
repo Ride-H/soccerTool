@@ -134,6 +134,30 @@ test("#187 規律: 「傾向がある」「次は」の断定を画面文言に�
   assert.deepEqual(bad, [], `断定的な予測表現が入った ${bad.length} 件:\n  ${bad.join("\n  ")}`);
 });
 
+// #272: 公開サイトの URL に ?data= や ?scenario= を付けて開くと、その中身は、ページを開くときの要求に入ってサーバーへ届く。
+// 「外部送信は一切ない」と言い切る文に戻らないことと、その URL を書いた段落に、届くことが書いてあることを見る。
+test("#272 文書と画面: 「外部送信は一切ない」と言い切らず、URL に付けた中身がサーバーへ届くことを同じ段落に書く", () => {
+  const tpl = readFileSync(join(appDir, "index.template.html"), "utf8");
+  const reqs = readFileSync(join(root, "spec", "requirements.mjs"), "utf8");
+  for (const [f, src, never] of [
+    ["README.md", readmeSrc, /外部送信[^。\n]*一切ない/],
+    ["rpdx/spec/requirements.mjs", reqs, /外部送信[^。\n]*一切ない/],
+    ["rpdx/app/index.template.html", tpl, /送信・サーバ蓄積はありません/],
+  ]) assert.ok(!never.test(src), `${f} が、外部送信は無いと言い切っている（URL に付けた中身は、サーバーへ届く）`);
+  const REACH = /サーバーへ届(?:きます|く。)/, BY_URL = /\?data=|\?scenario=|URL (?:共有|でも渡)/;
+  const bad = [];
+  for (const [f, src, cut] of [                      // 段落 = 文書は空の行で、画面は <p> で区切る
+    ["README.md", readmeSrc, /\n[ \t]*\n/],
+    ["docs/RESPONSIBLE_ANALYSIS.md", policySrc, /\n[ \t]*\n/],
+    ["rpdx/app/index.template.html", tpl, /<\/?p\b[^>]*>/],
+  ]) for (const para of src.split(cut)) {
+    if (BY_URL.test(para) && !REACH.test(para)) bad.push(`${f}: ${para.split("\n").find((l) => BY_URL.test(l)).trim().slice(0, 70)}`);
+  }
+  assert.deepEqual(bad, [], `この段落に、サーバーへ届くことを書く ${bad.length} 件:\n  ${bad.join("\n  ")}`);
+  const pk = policySrc.split(/^## /m).find((s) => s.startsWith("6. ")) || "";
+  assert.ok(REACH.test(pk), "RESPONSIBLE_ANALYSIS の §6 に、サーバーへ届くことを書く");
+});
+
 /* ---------------------------------------------------------------------------
    読み込みを断ったときの画面の動きを、ブラウザーを使わずに固定する（SEC-01）。
    ui.mjs は画面の中でしか動かないので、必要な定義だけを取り出して評価する。
