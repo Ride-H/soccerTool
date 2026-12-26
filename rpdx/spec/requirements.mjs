@@ -62,11 +62,12 @@ export const REQUIREMENTS = [
   },
   {
     id: "PHY-02", area: "engine", status: "held",
-    text: "常時 11 人×2 チーム・GK 各 1・全員ピッチ内・支配率合計 100%",
+    text: "常時 11 人×2 チーム・GK 各 1・全員ピッチ内・支配率合計 100%・顔ぶれは、先発・交代・退場と同じ（同じ分につないだ交代と、陣形を変えたあとに背番号を替えた自作の試合を除く。#288 ほか）",
     source: "README#エンジン保証",
     checks: [
       { kind: "test", file: "engine.test.mjs", name: "常時11人×2チーム・全員ピッチ内" },
       { kind: "test", file: "property.test.mjs", name: "生成シナリオ空間で保存則" },
+      { kind: "test", file: "rostermembers.test.mjs", name: "先発 ＋ 残っている交代 − 退場 と同じ" },
     ],
   },
   {
@@ -308,7 +309,17 @@ export const REQUIREMENTS = [
     id: "OPS-01", area: "build", status: "held",
     text: "単一 HTML・依存ゼロでビルドできる（外部 CDN を参照しない）",
     source: "README#配布",
-    checks: [{ kind: "test", file: "build.test.mjs", name: "" }],
+    checks: [
+      { kind: "test", file: "build.test.mjs", name: "#38 build: rpdx-core タグ = 計算層のみ（DOM非依存）・app 層は core の後" },
+      { kind: "test", file: "build.test.mjs", name: "#212 build: 壊れたソースとひな形は、決めた段で、場所を出して止まる" },
+      { kind: "test", file: "build.test.mjs", name: "#212 build: いまのソースは止まらず、検査は出来る物を変えない" },
+      { kind: "test", file: "build.test.mjs", name: "#212 build: ファイルの最後の ; が抜けても、次のファイルとつながらない" },
+      { kind: "test", file: "build.test.mjs", name: "#212 build: 誤りを画面に出す見張りは、計算より前の独立したタグだけに在る" },
+      { kind: "test", file: "build.test.mjs", name: "#212 build: 見張りは、誤りの文・版・行と桁を帯に出し、読み込みの画面の文を替える" },
+      { kind: "test", file: "build.test.mjs", name: "#212 build: 誤りの行が取れない形でも、場所を出して止まる" },
+      { kind: "test", file: "build.test.mjs", name: "#212 build: 検査で止まったら、前に出来た dist を書き替えない" },
+    ],
+    note: "ソースか束ねた物に構文の誤りが在れば、場所を出して止まる。前に出来た dist は書き替えない",
   },
   {
     id: "OPS-02", area: "build", status: "held",

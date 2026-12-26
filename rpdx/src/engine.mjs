@@ -410,6 +410,14 @@
   E.onPitchCount = (match, scenario, team, t) =>
     11 - E.outagesOf(match, scenario, team).filter(o => o.t <= t).length;
 
+  // 採点: 役割の近さ（いま居る枠の役割 tags と、本来の役割の、近いほう）× 100 ＋ 枠の役割に応じた能力 × 0.3
+  const placeScore = (slot, tags, p) => {
+    const aff = Math.max(F.roleAffinity(slot.tags, tags), F.roleAffinity(slot.tags, F.tagsOfPos(p)));
+    const attr = slot.role === "ST" || slot.role === "W" || slot.role === "AM"
+      ? p.attrs.att : slot.role === "CB" || slot.role === "DM" ? p.attrs.def : (p.attrs.sta + p.attrs.tec) / 2;
+    return aff * 100 + attr * 0.3;
+  };
+
   // #81: 退場後の10人リシェイプ（役割適合の貪欲再割当・決定論・メモ化）
   //   subs.withFormation と同じ採点式（共有 F.tagsOfPos）。GKは常にGKスロットへ。
   const outageReshapeCache = new WeakMap();   // scenario → Map(key → {assign, shape})
@@ -438,10 +446,7 @@
       for (const c of pool) {
         const isGKp = c.p.pos === "GK";
         if ((slot.role === "GK") !== isGKp) continue;
-        const aff = Math.max(F.roleAffinity(slot.tags, c.tags), F.roleAffinity(slot.tags, F.tagsOfPos(c.p)));
-        const attr = slot.role === "ST" || slot.role === "W" || slot.role === "AM"
-          ? c.p.attrs.att : slot.role === "CB" || slot.role === "DM" ? c.p.attrs.def : (c.p.attrs.sta + c.p.attrs.tec) / 2;
-        const sc = aff * 100 + attr * 0.3;
+        const sc = placeScore(slot, c.tags, c.p);
         if (sc > bestScore) { bestScore = sc; best = c; }
       }
       if (!best) best = pool[0];
@@ -452,14 +457,15 @@
     return res;
   };
 
-  // ある時刻のスロット割当を解決（フェーズ + 交代スワップ + #81 退場リシェイプ）
-  E.rosterAt = (match, scenario, team, t) => {
-    const phases = E.phasesOf(match, scenario, team);
-    let phase = phases[0];
-    for (const ph of phases) if (ph.from <= t) phase = ph;
-    let assign = { ...phase.assign };
-    const entered = {};
-    let shape = phase.shape, phaseFrom = phase.from, outage = null;
+  /* ----------------------- だれが出ているか（#246） -----------------------
+     ピッチに居る選手は、先発・交代・退場だけで決める。段（時間帯ごとの並び）は、形と立つ場所だけを決める。
+     段は選手を名指しで持つので、交代の取り消し・先発の差し替え・退場のあとでは、出ていないはずの選手の名前が残る。
+     そこで 2 つ目からの段は、始まりの時刻に 1 回だけ「居るはずの選手」と比べ、違うときだけ、違う枠を入れ替える。
+     収録した試合の段の名前は、交代のあとの選手の物も、前の選手の物もある。先に交代を当ててから比べること。 */
+  const slotsOf = (shapeId) => F.SHAPES[shapeId] || [];
+
+  // 交代と退場を、当てる順に並べる
+  const timelineOf = (match, scenario, team) => {
     // #173: 交代と退場を**時刻順に**適用する。以前は「全部の交代 → その後まとめて退場リシェイプ」
     // の順で処理していたため、退場より後の交代が退場時の再割当の入力を変え、
     // 交代のたびにピッチ上の 10 人が総入れ替わりして瞬間移動していた。
@@ -468,28 +474,187 @@
     // 交代の一覧の並びのとおりに当てる（区切りで a→b・b→c と続けて入れても、両方が効くように。交代の検査と同じ順）。
     // それより前の交代と、ほかの試合は、前の順のまま
     const LX = liveX(match), same = LX ? LX.h2.end - E.PLACE_BACK : Infinity;
-    const timeline = [
+    return [
       ...(scenario.subs[team] || []).map((s) => ({ t: s.t, kind: "sub", s })),
       ...E.outagesOf(match, scenario, team).map((o) => ({ t: o.t, kind: "outage", o })),
     ].sort((a, b) => a.t - b.t || (a.t >= same && a.kind === "sub" && b.kind === "sub" ? 0 : a.kind === "sub" ? -1 : 1));   // 同時刻は交代を先に畳む
-    for (const ev of timeline) {
+  };
+
+  // 段の名前のままの並び（E.rosterAt が返す形）
+  const stateOf = (phase) => ({ assign: { ...phase.assign }, shape: phase.shape, phaseFrom: phase.from, entered: {}, outage: null });
+  // 並び st から 1 人退場させ、10 人の形に組み直す
+  const sendOff = (match, scenario, team, st, o) => {
+    const r = reshapeToTen(match, scenario, team, st.assign, st.shape, o);
+    st.assign = { ...r.assign };
+    st.shape = r.shape;
+    st.phaseFrom = Math.max(st.phaseFrom, o.t);                  // 切替ブレンドの起点
+    st.outage = o;
+  };
+  // 並び st に、timeline の k 番目から時刻 t までの交代と退場を当てる。まだ当てていない所の番号を返す
+  const applyEvents = (match, scenario, team, st, from, timeline, k, t) => {
+    for (; k < timeline.length; k++) {
+      const ev = timeline[k];
       if (ev.t > t) break;
       if (ev.kind === "sub") {
-        for (const slot in assign) if (assign[slot] === ev.s.out) {
-          assign[slot] = ev.s.in;
-          if (ev.s.t > phase.from) entered[ev.s.in] = ev.s.t;
+        for (const slot in st.assign) if (st.assign[slot] === ev.s.out) {
+          st.assign[slot] = ev.s.in;
+          if (ev.s.t > from) st.entered[ev.s.in] = ev.s.t;
           break;
         }
       } else {
-        if (!Object.values(assign).includes(ev.o.no)) continue;   // 既に不在（検証で防止済み）
-        const r = reshapeToTen(match, scenario, team, assign, shape, ev.o);
-        assign = { ...r.assign };
-        shape = r.shape;
-        phaseFrom = Math.max(phaseFrom, ev.o.t);                  // 切替ブレンドの起点
-        outage = ev.o;
+        if (!Object.values(st.assign).includes(ev.o.no)) continue;   // 既に不在（検証で防止済み）
+        sendOff(match, scenario, team, st, ev.o);
       }
     }
-    return { assign, shape, phaseFrom, entered, outage };
+    return k;
+  };
+
+  // 時刻 from に居るはずの選手を、先発（始めの段の、陣形が持つ枠の人）・交代・退場だけから数える。
+  // on = 居る人 / all = 退場した人も入れたままの顔ぶれ / subs = 効いた交代 / missed = 効かなかった交代の数
+  //（その時に居ない人を替える交代は効かない）/ outs = 効いた退場
+  const membersAt = (phases, timeline, from) => {
+    const on = [];
+    for (const s of slotsOf(phases[0].shape)) { const no = phases[0].assign[s.id]; if (no != null) on.push(no); }
+    const m = { on, all: on.slice(), subs: [], missed: 0, outs: [] };
+    for (const ev of timeline) {
+      if (ev.t > from) break;
+      const k = on.indexOf(ev.kind === "sub" ? ev.s.out : ev.o.no);
+      if (ev.kind !== "sub") { if (k >= 0) { on.splice(k, 1); m.outs.push(ev.o); } }
+      else if (k < 0) m.missed++;
+      else { on[k] = ev.s.in; m.all[m.all.indexOf(ev.s.out)] = ev.s.in; m.subs.push(ev.s); }
+    }
+    return m;
+  };
+  // 陣形が持つ枠に居る人が、nos と同じか（人数も、同じ番号が 2 人居ないことも）
+  const sameMembers = (shapeId, assign, nos) => {
+    const left = nos.slice();
+    for (const s of slotsOf(shapeId)) {
+      const no = assign[s.id];
+      if (no == null) continue;
+      const k = left.indexOf(no);
+      if (k < 0) return false;
+      left.splice(k, 1);
+    }
+    return !left.length;
+  };
+  // 直せる段か。1 つでも外れたら、直さずに、段の名前のままの答えを使う（番号の付け替えで段の名前が古くなった試合・壊れた文書）
+  const canFix = (match, team, phase, m) => slotsOf(phase.shape).length === 11          // 名前の分かる、11 人の形
+    && new Set(m.all).size === 11                                                       // 11 人とも違う人
+    && m.all.every((no) => match.teams[team].squad.some((p) => p.no === no))            // 全員が名簿に居る
+    && m.outs.length <= 1                                                               // 退場は 1 件まで
+    && !m.missed;                                                                       // 交代が 1 つ残らず効いた
+
+  // 並び a に、効いた交代 subs を当てる
+  const putSubs = (a, subs) => {
+    for (const s of subs) for (const id in a) if (a[id] === s.out) { a[id] = s.in; break; }
+    return a;
+  };
+  // もとの並び: 段の名前（陣形が持つ枠だけ）に、効いた交代だけを当てた物。退場は当てない
+  const namedPlaces = (phase, m) => {
+    const a = {};
+    for (const s of slotsOf(phase.shape)) if (phase.assign[s.id] != null) a[s.id] = phase.assign[s.id];
+    return putSubs(a, m.subs);
+  };
+  // 段に入れる人。退場のあとに組んだ段（退場した人の名前が無く、枠が空いている）は、退場した人を外し、枠を 1 つ空けたままにする
+  const wantedIn = (phase, m, base) => {
+    const out = m.outs[0], nos = Object.values(base);
+    return out && !nos.includes(out.no) && nos.length < slotsOf(phase.shape).length ? m.all.filter((no) => no !== out.no) : m.all;
+  };
+
+  // 違う枠だけを空けて、入れる人 want を組む。prev = { slots, at }: この段が無ければ居た枠（1 つ前の段の形と並び）
+  const refill = (match, team, phase, base, want, prev) => {
+    const T = match.teams[team], slots = slotsOf(phase.shape), res = new Map(), keep = new Map();
+    // 同じ番号が 2 つの枠に居るときは、段がその人を名指しした枠を残す（同じなら、陣形の並びで先の枠）
+    for (const s of slots) {
+      const no = base[s.id];
+      if (no == null || !want.includes(no)) continue;
+      if (!keep.has(no) || (phase.assign[keep.get(no)] !== no && phase.assign[s.id] === no)) keep.set(no, s.id);
+    }
+    for (const [no, id] of keep) res.set(id, no);
+    // 入れる人（名簿の順）と、空ける枠（陣形の並びの順。足りなければ、もとから空いている枠を先から足す）
+    const pool = want.filter((no) => !keep.has(no)).map((no) => {
+      const at = T.squad.findIndex((q) => q.no === no), slot = prev.slots.find((s) => prev.at[s.id] === no);
+      return { no, at, p: T.squad[at], gk: T.squad[at].pos === "GK", slot };
+    }).sort((a, b) => a.at - b.at);
+    let short = pool.length - slots.filter((s) => base[s.id] != null && !res.has(s.id)).length;
+    const free = slots.filter((s) => !res.has(s.id) && (base[s.id] != null || short-- > 0));
+    // 空ける枠を先から順に見て、pick が選んだ人を入れる（選ばなければ、次の決め方へ残す）
+    const pass = (pick) => {
+      for (const s of free.splice(0)) {
+        const c = pick(s);
+        if (!c) { free.push(s); continue; }
+        res.set(s.id, c.no);
+        pool.splice(pool.indexOf(c), 1);
+      }
+    };
+    const fits = (s, c) => (s.role === "GK") === c.gk;           // GK は GK の枠だけ・野手はほかの枠だけ
+    pass((s) => s.role === "GK" && pool.find((c) => c.gk));
+    pass((s) => pool.find((c) => fits(s, c) && c.slot && c.slot.id === s.id));
+    pass((s) => {
+      let best = null, bestScore = -1;
+      for (const c of pool) {
+        if (!fits(s, c)) continue;
+        const sc = placeScore(s, c.slot ? c.slot.tags : [], c.p);
+        if (sc > bestScore) { bestScore = sc; best = c; }
+      }
+      return best;
+    });
+    pass(() => pool[0]);                                         // 合う枠が残っていない人も、落とさない（人数を優先）
+    // 欄の順は段のまま、値だけを替える（得点者の抽選が、この順に読む）。欄を足すか消すときだけ、陣形の並びにする
+    const ids = Object.keys(phase.assign);
+    const order = ids.length === res.size && ids.every((id) => res.has(id)) ? ids : slots.map((s) => s.id).filter((id) => res.has(id));
+    return Object.fromEntries(order.map((id) => [id, res.get(id)]));
+  };
+
+  // i 番目の段の、退場の前の並びを直す。「この段が無ければ居た枠」を知るために、1 つ前の段（一覧の並びで）へ、
+  // 直す段が続く間だけたどる。合っている段・直せない段・始めの段に着いたら止め、そこから順に組み直す
+  const refillPhase = (match, team, phases, timeline, i) => {
+    const steps = [];
+    for (let j = i; ; j--) {
+      const phase = phases[j], m = membersAt(phases, timeline, phase.from), base = namedPlaces(phase, m), want = wantedIn(phase, m, base);
+      steps.push({ phase, m, base, want });
+      if (j === 0 || (j < i && (!canFix(match, team, phase, m) || sameMembers(phase.shape, base, want)))) break;
+    }
+    const first = steps.pop();
+    let prev = { slots: slotsOf(first.phase.shape), at: first.base };
+    while (steps.length) {
+      const { phase, m, base, want } = steps.pop();
+      const at = refill(match, team, phase, base, want, { slots: prev.slots, at: putSubs({ ...prev.at }, m.subs) });
+      prev = { slots: slotsOf(phase.shape), at };
+    }
+    return prev.at;
+  };
+
+  // i 番目の段（2 つ目から）の、始まりの並び。st に入れ、直したなら退場の前の並びを、直さなければ null を返す
+  const openPhase = (match, scenario, team, phases, timeline, i, st) => {
+    const phase = phases[i];
+    const next = applyEvents(match, scenario, team, st, phase.from, timeline, 0, phase.from);
+    const m = membersAt(phases, timeline, phase.from);
+    if (sameMembers(st.shape, st.assign, m.on) || !canFix(match, team, phase, m)) return { next, fixed: null };
+    const fixed = refillPhase(match, team, phases, timeline, i);
+    Object.assign(st, stateOf(phase), { assign: { ...fixed } });
+    // 退場の前に組んだ段なら、10 人の形にするのは、ここで 1 回だけ
+    if (m.outs.length && Object.values(fixed).includes(m.outs[0].no)) sendOff(match, scenario, team, st, m.outs[0]);
+    return { next, fixed };
+  };
+
+  // ある時刻のスロット割当を解決（フェーズ + 交代スワップ + #81 退場リシェイプ）
+  E.rosterAt = (match, scenario, team, t) => {
+    const phases = E.phasesOf(match, scenario, team);
+    let i = 0;
+    for (let j = 0; j < phases.length; j++) if (phases[j].from <= t) i = j;
+    const timeline = timelineOf(match, scenario, team), st = stateOf(phases[i]);
+    const next = i ? openPhase(match, scenario, team, phases, timeline, i, st).next : 0;
+    applyEvents(match, scenario, team, st, phases[i].from, timeline, next, t);
+    return st;
+  };
+
+  // i 番目の段の始まりの、退場の前の並び（写し）と、段の名前と違う選手を直したか。
+  // 画面で枠を入れ替えるとき、見えている並びを段に書くために使う（S.withSlotSwap）
+  E.phaseRoster = (match, scenario, team, i) => {
+    const phases = E.phasesOf(match, scenario, team), timeline = timelineOf(match, scenario, team);
+    const { fixed } = i ? openPhase(match, scenario, team, phases, timeline, i, stateOf(phases[i])) : { fixed: null };
+    return { fixed: !!fixed, assign: fixed || namedPlaces(phases[i], membersAt(phases, timeline, phases[i].from)) };
   };
 
   // 選手の在場区間（分数計算・入退場アニメ・妥当性検証に使用）

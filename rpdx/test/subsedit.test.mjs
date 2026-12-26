@@ -3,9 +3,10 @@
 // 「消したはずの得点/退場が残る」「空配列が残って検証が通らない」に化ける。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RPDX, MATCH } from "./load.mjs";
+import { createHash } from "node:crypto";
+import { RPDX, MATCH, MATCHES } from "./load.mjs";
 
-const { engine: E, subs: S } = RPDX;
+const { engine: E, subs: S, scenlib: SCN, opponent: OPP } = RPDX;
 const KS = E.teamKeys(MATCH);
 
 const base = () => S.fromActual(MATCH, "編集テスト");
@@ -115,4 +116,68 @@ test("時刻表記: 分↔秒↔ラベルが往復する（延長・ロスタイ
   }
   assert.equal(typeof S.tToLabel(MATCH, range.t1), "string");
   assert.equal(typeof S.tToLabel(MATCH, range.ht), "string");
+});
+
+// #246: 取り消した交代の選手が段の名前に残っている所では、画面に出ている並び（直した並び）を入れ替える。
+// 段の古い名前どうしを入れ替えると、押しても画面が変わらない。
+const at66 = S.minuteToT(MATCH, 66);
+const cancelBra = (sc, out, inn) => S.withoutSub(MATCH, sc, "BRA", sc.subs.BRA.findIndex((s) => s.out === out && s.in === inn)).scenario;
+const placesAt = (sc, t) => ({ ...E.rosterAt(MATCH, sc, "BRA", t).assign });
+const swapsAndBack = (sc, t, a, b) => {
+  const before = placesAt(sc, t), want = { ...before, [a]: before[b], [b]: before[a] };
+  assert.ok(before[a] != null && before[b] != null && before[a] !== before[b]);
+  const once = S.withSlotSwap(MATCH, sc, "BRA", t, a, b);
+  assert.ok(once.validation.ok, once.validation.errors.join());
+  assert.deepEqual(placesAt(once.scenario, t), want, "2 つの枠の番号が逆になる");
+  const read = SCN.parse(MATCH, SCN.serialize(once.scenario));
+  assert.ok(read.validation.ok, read.validation.errors.join());
+  assert.deepEqual(placesAt(read.scenario, t), want, "書き出して読み直しても、顔ぶれと枠が同じ");
+  assert.deepEqual(placesAt(S.withSlotSwap(MATCH, once.scenario, "BRA", t, a, b).scenario, t), before, "もう 1 度で戻る");
+};
+
+test("配置の入れ替え: 直した枠どうし（46 分と 66 分の交代を両方取り消した、66 分の段の LW と ST）", () => {
+  swapsAndBack(cancelBra(cancelBra(base(), 20, 19), 9, 22), at66 + 60, "LW", "ST");
+});
+
+test("配置の入れ替え: 直した枠と、直していない枠", () => {
+  swapsAndBack(cancelBra(base(), 9, 22), at66 + 60, "LW", "RW");
+});
+
+test("配置の入れ替え: 退場の取り消しで戻った人の枠と、別の枠", () => {
+  const t = S.minuteToT(MATCH, 60);
+  let sc = S.withOutage(MATCH, base(), "BRA", { t: S.minuteToT(MATCH, 50), no: 26 }).scenario;
+  sc = S.withFormation(MATCH, sc, "BRA", 60, "442").scenario;
+  assert.equal(Object.keys(placesAt(sc, t + 60)).length, 10);
+  sc = S.withoutOutage(MATCH, sc, "BRA", 0).scenario;
+  const now = placesAt(sc, t + 60), slot = Object.keys(now).find((s) => now[s] === 26);
+  assert.equal(Object.keys(now).length, 11, "退場を取り消すと 11 人に戻る");
+  swapsAndBack(sc, t + 60, slot, slot === "RB" ? "LB" : "RB");
+  // 同じ分に、もう 1 度同じ陣形を当てても、11 人のままで、顔ぶれが同じ（どの枠に立つかは決めない）
+  const again = S.withFormation(MATCH, sc, "BRA", 60, "442");
+  assert.ok(again.validation.ok);
+  const nos = (a) => Object.values(a).sort((x, y) => x - y);
+  assert.deepEqual(nos(placesAt(again.scenario, t + 60)), nos(now));
+});
+
+test("配置の入れ替え: 食い違いの無い段は、段に書いてある名前を入れ替えるだけ（中身は前と 1 字も同じ）", () => {
+  for (const m of Object.values(MATCHES)) for (const k of E.teamKeys(m)) m.teams[k].phases.forEach((p, i) => {
+    const sc = S.withSlotSwap(m, S.fromActual(m, "入れ替え"), k, p.from + 1, "GK", "LCB").scenario;
+    const want = m.teams[k].phases.map((q) => ({ from: q.from, shape: q.shape, assign: { ...q.assign } })), a = want[i].assign;
+    [a.GK, a.LCB] = [a.LCB, a.GK];
+    assert.equal(JSON.stringify(sc.lineup[k].phases), JSON.stringify(want), `${m.meta.id} ${k} ${i + 1} つ目の段`);
+  });
+});
+
+test("相手への対策案: 返す仮定の中身が、前と同じ", () => {
+  // 印は、#246 を直す前の作りで 1 回だけ出した物（id は作るたびに変わるので除く）
+  const mark = (x) => createHash("sha256").update(JSON.stringify(x)).digest("hex").slice(0, 16);
+  const got = {};
+  for (const m of Object.values(MATCHES)) for (const k of E.teamKeys(m))
+    got[`${m.meta.id} ${k}`] = mark(OPP.counterPlans(m, k).map((p) => [p.id, { ...p.scenario, id: null }]));
+  assert.deepEqual(got, {
+    "wc2026-r32-bra-jpn JPN": "0843bca8ebf47d61", "wc2026-r32-bra-jpn BRA": "ada21076cfedff45",
+    "wc2026-r16-arg-egy ARG": "4217c7edcbfd0226", "wc2026-r16-arg-egy EGY": "03db584561b7d8c3",
+    "wc2026-final-esp-arg ESP": "9db954a4f9f601a9", "wc2026-final-esp-arg ARG": "171d217bd44421b7",
+    "wc2026-sf-fra-esp FRA": "c658239a0563ad8e", "wc2026-sf-fra-esp ESP": "ea6711d90dd64826",
+  });
 });

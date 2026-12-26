@@ -390,9 +390,13 @@
   S.withSlotSwap = (match, scenario, team, t, slotA, slotB) => {
     const next = S.fork(match, scenario);
     const lu = ensureLineup(match, next, team);
-    let phase = lu.phases[0];
-    for (const ph of lu.phases) if (ph.from <= t) phase = ph;
-    const a = phase.assign;
+    let i = 0;
+    lu.phases.forEach((ph, j) => { if (ph.from <= t) i = j; });
+    // #246: 段の名前と違う選手が立っている段は、見えている並び（退場の前の物）を段に書いてから入れ替える。
+    // 段の古い名前どうしを入れ替えても、画面は変わらないため
+    const now = E.phaseRoster(match, next, team, i);
+    if (now.fixed) lu.phases[i].assign = now.assign;
+    const a = lu.phases[i].assign;
     if (a[slotA] == null || a[slotB] == null) {
       return { scenario, validation: { ok: false, errors: ["スロットが不正"], info: {} } };
     }
