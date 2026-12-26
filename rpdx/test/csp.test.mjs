@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { build, assemble, withCsp, inlineBlocks, COUNTER } from "../build.mjs";
+import { build, assemble, withCsp, inlineBlocks, COUNTER, prelude } from "../build.mjs";
 
 const html = build();
 const metaRe = /<meta http-equiv="Content-Security-Policy" content="([^"]*)">/;
@@ -18,11 +18,11 @@ const policyOf = (h) => {
 const sha = (s) => "'sha256-" + createHash("sha256").update(s, "utf8").digest("base64") + "'";
 
 // 決めた全文（指紋の所だけを伏せた形）。項目の追加・削除・重複・順番の違いは、どれもここで落ちる
-const SPEC = "default-src 'none'; script-src 'sha256-<counter>' 'sha256-<core>' 'sha256-<app>'; style-src 'unsafe-inline'; "
+const SPEC = "default-src 'none'; script-src 'sha256-<counter>' 'sha256-<prelude>' 'sha256-<core>' 'sha256-<app>'; style-src 'unsafe-inline'; "
   + "style-src-elem 'sha256-<style>'; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; "
   + "font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'";
 const masked = (h) => {
-  const names = ["counter", "core", "app", "style"];
+  const names = ["counter", "prelude", "core", "app", "style"];
   let k = 0;
   return metaRe.exec(h)[1].replace(/'sha256-[A-Za-z0-9+/=]+'/g, () => `'sha256-<${names[k++] ?? "extra"}>'`);
 };
@@ -56,8 +56,9 @@ test("meta は charset の直後にあり、最初の style 要素と script 要
 test("埋め込みの script 要素の数と指紋の数が同じで、すべて一致する（違反を数える処理を含む）", () => {
   const p = policyOf(html);
   const scripts = inlineBlocks(html, "script");
-  assert.equal(scripts.length, 3, "数える処理・計算層・画面の 3 つ");
+  assert.equal(scripts.length, 4, "数える処理・見張り・計算層・画面の 4 つ");
   assert.equal(scripts[0], COUNTER, "最初は違反を数える処理");
+  assert.equal(scripts[1], prelude, "2 つ目は、誤りを画面に出す見張り");
   assert.deepEqual(p["script-src"], scripts.map(sha));
   const styles = inlineBlocks(html, "style");
   assert.deepEqual(p["style-src-elem"], styles.map(sha));

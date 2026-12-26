@@ -64,7 +64,7 @@ ESPN（gameId）/ Al Jazeera・BBC のライブブログ（ゴールの状況記
 | `outagesActual`（任意） | 実試合の退場 `{TEAM:[{t,no,kind}]}`。#81 の10人リシェイプ・在場終了・退場動線・10vs11表示へ合流（GK不可・v1はチーム毎1件） | 事実（分・背番号） |
 | `dir` | 前半の攻撃方向（±X）。後半は反転 | 事実（映像/記述から） |
 | `teams.*.squad` | `P(no, pos, name, ja, label, born, club, caps, goals, attrs)` | 名簿=事実 / attrs=モデル |
-| `teams.*.phases` | 布陣フェーズ（`from`秒, shape, スロット割当） | 事実（記録の陣形） |
+| `teams.*.phases` | 布陣フェーズ（`from`秒, shape, スロット割当）。2 つ目からの段の名前は、交代の前の選手でも、あとの選手でもよい（前の選手なら、その時刻までの `subsActual` の交代が当たる）。どちらとも食い違うと、顔ぶれは `subsActual` のとおりになる | 事実（記録の陣形） |
 | `subsActual` | 交代 `{t, min, out, in}` | 事実 |
 | `events` | kickoff/goal/yellow/save/shot/corner/halftime/fulltime — **時刻昇順** | 事実 |
 | `possessionKP` | ポゼッション波形 `[t, P]`（P>0=possessionPlus側） | モデル（実測支配率へ較正） |
@@ -141,6 +141,8 @@ CHROME=$(ls ~/.cache/puppeteer/chrome-headless-shell/*/chrome-headless-shell-mac
   --screenshot=shot.png \
   "file://$PWD/dist/rpdx.html?match=<試合ID>&t=<見たい秒>&play=0&shotframes=45"
 ```
+
+ソースに構文の誤りが在れば、`build: 構文の誤り rpdx/src/data_match_xxx.mjs:行 — …` のように場所を出して止まる（`dist/rpdx.html` は前の物のまま）。
 
 確認項目: スコアボードのチーム名/国旗・XI・イベントトースト・危険度曲線・
 PSY パネル（モメンタムが得点で振れるか）・広告ボードの試合表記・試合情報モーダル。

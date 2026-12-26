@@ -11,6 +11,24 @@ test("packs: レジストリに1試合以上・既定試合が登録済み", () 
   assert.ok(MATCHES[RPDX.data.MATCH.meta.id] === RPDX.data.MATCH);
 });
 
+// 2 つ目からの段の名前に、その時刻までの交代を当てた顔ぶれが、先発 ＋ 交代 と食い違う段（#246）。
+// 食い違いは計算のときに黙って直るので、記録の書き間違いは、ここで見つける。
+const strayPhases = (m, k, phases) => {
+  const put = (nos, t) => {
+    const a = [...nos];
+    for (const s of [...m.subsActual[k]].sort((x, y) => x.t - y.t)) if (s.t <= t && a.includes(s.out)) a[a.indexOf(s.out)] = s.in;
+    return a.sort((x, y) => x - y).join();
+  };
+  return phases.slice(1).filter((p) => put(Object.values(p.assign), p.from) !== put(Object.values(phases[0].assign), p.from));
+};
+
+test("packs: 段の名前と交代の食い違いを見つけられる（66 分の段の 22 番を 21 番と書き間違えた記録）", () => {
+  const m = MATCHES["wc2026-r32-bra-jpn"], phases = m.teams.BRA.phases.map((p) => ({ ...p, assign: { ...p.assign } }));
+  const slot = Object.keys(phases[2].assign).find((s) => phases[2].assign[s] === 22);
+  phases[2].assign[slot] = 21;
+  assert.deepEqual(strayPhases(m, "BRA", phases), [phases[2]]);
+});
+
 for (const m of packs) {
   const id = m.meta.id;
   const keys = Object.keys(m.teams);
@@ -59,6 +77,10 @@ for (const m of packs) {
         }
       }
     }
+  });
+
+  test(`packs[${id}]: 段の名前と交代の食い違いが 0`, () => {
+    for (const k of keys) assert.deepEqual(strayPhases(m, k, m.teams[k].phases), [], k);
   });
 
   test(`packs[${id}]: 実試合交代がFIFA規則バリデータを通過`, () => {

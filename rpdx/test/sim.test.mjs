@@ -21,6 +21,19 @@ test("結果再構成: 得点者が不在ならそのゴールは消滅・スコ
   assert.ok(!evs.some(e => e.type === "goal" && e.team === "BRA" && e.no === 22 && !e.sim));
 });
 
+// #246: 得点は 1-1 でも、取り消したはずの 22 番が 66 分から終わりまでピッチに居て、9 番が居なかった
+test("結果再構成: マルティネッリ投入を取り消すと、22 番は居らず 9 番が居て、1-1", () => {
+  const sc = S.fromActual(MATCH, "マルティネッリ投入なし");
+  const r = S.withoutSub(MATCH, sc, "BRA", sc.subs.BRA.findIndex((s) => s.in === 22));
+  assert.ok(r.validation.ok, r.validation.errors.join("/"));
+  assert.deepEqual(SIM.attach(MATCH, r.scenario).score, { JPN: 1, BRA: 1 });
+  for (const t of [S.minuteToT(MATCH, 66) + 0.5, S.minuteToT(MATCH, 70), 6119]) {
+    const on = E.stateAt(MATCH, r.scenario, t).players.filter((p) => p.team === "BRA" && p.onPitch).map((p) => p.no);
+    assert.equal(on.length, 11, `t=${t}`);
+    assert.ok(on.includes(9) && !on.includes(22), `t=${t}: ${on}`);
+  }
+});
+
 test("結果再構成: 決定論 — 同一シナリオは常に同一結末", () => {
   const build = () => {
     let sc = S.fromActual(MATCH, "x");

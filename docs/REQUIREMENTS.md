@@ -17,7 +17,7 @@
 | DET-02 | engine | 乱数を使わない（描画層に Math.random を残さない・位相とテクスチャはシード化） | 担保 | visualgate.test.mjs 「決定論契約: 描画層（app/*.mjs）に Math.random を残さない」<br>visualgate.test.mjs 「決定論契約: 位相・テクスチャがシード化されている」 |
 | DET-03 | engine | 世界状態ダイジェストが golden と一致（意図しない挙動変化の検出） | 担保 | golden.test.mjs 「golden: 世界状態ダイジェストがスナップショットと一致」 |
 | PHY-01 | engine | 選手の速度上限 ≤9.9m/s を構成的に保証 | 担保 | engine.test.mjs 「速度上限: 全選手 9.9m/s 以下」<br>property.test.mjs 「生成シナリオ空間で速度上限」 |
-| PHY-02 | engine | 常時 11 人×2 チーム・GK 各 1・全員ピッチ内・支配率合計 100% | 担保 | engine.test.mjs 「常時11人×2チーム・全員ピッチ内」<br>property.test.mjs 「生成シナリオ空間で保存則」 |
+| PHY-02 | engine | 常時 11 人×2 チーム・GK 各 1・全員ピッチ内・支配率合計 100%・顔ぶれは、先発・交代・退場と同じ（同じ分につないだ交代と、陣形を変えたあとに背番号を替えた自作の試合を除く。#288 ほか） | 担保 | engine.test.mjs 「常時11人×2チーム・全員ピッチ内」<br>property.test.mjs 「生成シナリオ空間で保存則」<br>rostermembers.test.mjs 「先発 ＋ 残っている交代 − 退場 と同じ」 |
 | PHY-03 | engine | ボールは瞬間移動しない（0.1s で ≤5m）・チェーン境界でも C0 連続 | 担保 | ballphysics.test.mjs 「ballAt: 全走査で 0.1s ステップ移動 ≤ 5m」<br>ballphysics.test.mjs 「リスタート解放はセグメント終端までに完了し境界がC0連続」 |
 | PHY-04 | engine | ボールのバウンドとマグヌス曲がりが決定論・端点（アンカー時刻）を保存 | 担保 | ballphysics.test.mjs 「bounceHeight: 端点で接地・頂点が h・反発でピークが e² 減衰」<br>ballphysics.test.mjs 「端点（アンカー時刻）でマグヌス曲がりは0」<br>branchsweep.test.mjs 「engine.ballBounceHeight: 全区間で 0.11m 以上」 |
 | PHY-05 | engine | 選手同士がすり抜けない（最小ペア距離を保つ相互分離） | 担保 | engine.test.mjs 「#39: 高速化（基礎位置メモ+空間ハッシュ）後も世界はビット同一」 |
@@ -44,7 +44,7 @@
 | VIS-04 | render | 接地: 足が地面に乗り、沈まない/浮かない（どの歩容・どの速度でも） | 担保 | chargait.test.mjs 「接地: 足は地面に乗り、ロールしても沈まない/浮かない」<br>chargait.test.mjs 「プラント: 接地足は footPlace の目標に厳密に居る」 |
 | VIS-05 | render | 素肌は顔・腕・手・腿で同じ材質（膝下だけソックス） | 担保 | charmesh.test.mjs<br>chargait.test.mjs 「肌: 顔/腕/手/腿が同じ素肌 ID・膝下だけソックス」 |
 | VIS-06 | render | 品質ティアが端末性能で自動決定され、重いフレームが続くと段階的に軽くなる | 担保 | quality2.test.mjs 「init(): 環境をブラウザから収集する」<br>quality2.test.mjs 「tick(): 初期化前は何もしない・重い/軽いフレームで段階が上下する」 |
-| OPS-01 | build | 単一 HTML・依存ゼロでビルドできる（外部 CDN を参照しない） | 担保 | build.test.mjs |
+| OPS-01 | build | 単一 HTML・依存ゼロでビルドできる（外部 CDN を参照しない） | 担保 | build.test.mjs 「#38 build: rpdx-core タグ = 計算層のみ（DOM非依存）・app 層は core の後」<br>build.test.mjs 「#212 build: 壊れたソースとひな形は、決めた段で、場所を出して止まる」<br>build.test.mjs 「#212 build: いまのソースは止まらず、検査は出来る物を変えない」<br>build.test.mjs 「#212 build: ファイルの最後の ; が抜けても、次のファイルとつながらない」<br>build.test.mjs 「#212 build: 誤りを画面に出す見張りは、計算より前の独立したタグだけに在る」<br>build.test.mjs 「#212 build: 見張りは、誤りの文・版・行と桁を帯に出し、読み込みの画面の文を替える」<br>build.test.mjs 「#212 build: 誤りの行が取れない形でも、場所を出して止まる」<br>build.test.mjs 「#212 build: 検査で止まったら、前に出来た dist を書き替えない」 |
 | OPS-02 | build | ロジック層のカバレッジが行 99% / 分岐 90% / 関数 98% を下回らない | 担保 | ツール rpdx/tools/coverage.sh |
 | OPS-03 | build | 収録試合のリプレイが実時間で破綻しない（危険度・保持・助言が連続で NaN を出さない） | 担保 | ツール rpdx/tools/replay-eval.mjs |
 | OPS-04 | engine | 交代・退場でスロットが割り当て直されても、ピッチに残る選手が瞬間移動しない | 担保 | outage.test.mjs 「退場後の交代はスロットのスワップだけ」<br>outage.test.mjs 「退場の瞬間もシェイプ切替のブレンドが効く」<br>ツール rpdx/tools/replay-eval.mjs |
