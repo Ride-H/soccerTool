@@ -682,7 +682,7 @@ export const REQUIREMENTS = [
   {
     id: "SEC-02", area: "security", status: "held",
     text: "読み込んだあとの画面は、外部と通信せず、組み込みのプログラム以外を動かさない",
-    source: "README#シナリオの JSON 往復（外部送信は一切ない）・RESPONSIBLE_ANALYSIS#6",
+    source: "README#シナリオの JSON 往復（読み込んだあとの画面は、外部と通信せず）・RESPONSIBLE_ANALYSIS#6",
     checks: [
       { kind: "test", file: "csp.test.mjs", name: "埋め込みの script 要素の数と指紋の数が同じで、すべて一致する" },
       { kind: "test", file: "csp.test.mjs", name: "製品の制限は、指紋の所を除いて決めた全文と 1 字ずつ同じ" },
