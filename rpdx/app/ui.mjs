@@ -136,6 +136,7 @@
   };
   // シナリオ編集の共通適用: 差替→UI再構築→結果再計算
   const refreshScenario = (nextSc) => {
+    closeInspEdit();   // 開いたままだと、「適用」が別の仮定に入る（#266）
     replaceScenario(nextSc);
     buildScenarioChips(); buildSubList(); buildRoster(); drawEditor();
     computeOutcome(nextSc);
@@ -367,7 +368,7 @@ self.onmessage = (e) => {
       } catch (e) { console.warn("scenario param parse error", e); bootNotes.push("共有リンクのシナリオを読み込めませんでした: " + String(e && e.message || e)); }
     }
     // #91: 統合バンドル JSON の深いリンク（端末内のみ）。上で全体を確かめて合格したものだけ
-    if (bootScenario) { refreshScenario(bootScenario); if (bootFrame) App.editFrame = bootFrame; }
+    if (bootScenario) { refreshScenario(bootScenario); if (bootFrame) openFrame(bootFrame); }
     // 起動時に断った知らせは、読み込み画面を消したときに出す（読み込み画面の下に隠さない）。出すのは 1 回だけ。
     // 知らせは時間で消えるので、カスタム試合の画面の保存の欄（#bundleMsg）にも 1 行残す。
     const flushBootNotes = () => {
@@ -394,19 +395,20 @@ self.onmessage = (e) => {
     const fm = fq && FIELD_MODES.find(m => m[0] === fq);
     if (fm) { App.options.fieldMode = fm[0]; $("#fieldModeLbl").textContent = fm[1]; }
     if (urlq.get("zones") === "0") { App.options.zones = false; $("#togZones").classList.remove("on"); }
+    // 起動の再生。編集中か、ライブ中（?live=1）なら始めない（#208）
+    const bootPlay = () => setPlaying(urlq.get("play") !== "0" && !App.editFrame && !liveState.session);
     ensureCurveFor(E.actualScenario(App.match), { includeGK: false }, () => {
       $("#loadFill").style.width = "100%";
       setTimeout(() => {
         $("#loading").style.display = "none";
         flushBootNotes();
-        App.playing = urlq.get("play") !== "0";
-        $("#btnPlay").textContent = App.playing ? "❚❚ " + t("停止") : "▶ " + t("再生");
+        bootPlay();
       }, 250);
     });
     // 保険: どんな環境（file:// 等で曲線計算が詰まる等）でもローディングで固まらないよう強制解除
     setTimeout(() => {
       const l = $("#loading");
-      if (l && l.style.display !== "none") { l.style.display = "none"; App.playing = urlq.get("play") !== "0"; }
+      if (l && l.style.display !== "none") { l.style.display = "none"; bootPlay(); }
       flushBootNotes();
     }, 4500);
     // 事前計算の進捗をローディングにも反映
@@ -486,6 +488,7 @@ self.onmessage = (e) => {
       pos: posEl ? posEl.value : undefined,
     });
     if (!r.ok) { toast(r.error, "error"); return; }
+    closeInspEdit();   // 欄に残った前の名前が、上書きで入らないように閉じる（#266）
     const newNo = r.newNo;
     // 選んでいる仮定も新しい物体に置き換える（#216）。順番は「写す → 書く → 置き換える → 控えを消す → 計算を 1 回」。
     // refreshScenario は使わない（控えを消す前の曲線で、計算が 1 回余分に走る）。前の計算が途中なら、その結果は捨てられる。
@@ -817,6 +820,7 @@ self.onmessage = (e) => {
   $("#subNow").onclick = () => { $("#subMin").value = S.tToMinute(App.match, App.t); };
   $("#subClear").onclick = () => { App.pickOut = null; App.pickIn = null; $("#subErrors").textContent = ""; updateSubSlots(); buildRoster(); };
   $("#btnReset").onclick = () => {
+    closeInspEdit();
     App.scenario = null; App.editorSel = null;
     buildScenarioChips(); buildSubList(); buildRoster(); drawEditor(); renderSuggestions(null); renderOutcome();
     toast("実試合データに戻しました", "info");
@@ -889,6 +893,7 @@ self.onmessage = (e) => {
         x.style.cursor = "pointer";
         x.onclick = (e) => {
           e.stopPropagation();
+          closeInspEdit();
           App.scenarios = App.scenarios.filter(s => s !== sc);
           if (App.scenario === sc) App.scenario = null;
           buildScenarioChips(); buildSubList(); buildRoster(); drawEditor(); renderOutcome();
@@ -898,11 +903,13 @@ self.onmessage = (e) => {
       wrap.appendChild(c);
     };
     mk("実試合", !isSim(), () => {
+      closeInspEdit();
       App.scenario = null;
       buildScenarioChips(); buildSubList(); buildRoster(); drawEditor(); renderOutcome();
     }, false);
     for (const sc of App.scenarios) {
       mk(sc.label, App.scenario === sc, () => {
+        closeInspEdit();
         App.scenario = sc;
         buildScenarioChips(); buildSubList(); buildRoster(); drawEditor();
         if (!sc.outcome) computeOutcome(sc);
@@ -1192,6 +1199,8 @@ self.onmessage = (e) => {
       if (sel.value === "__cur__") return;   // 現在の取込カスタム（何もしない）
       const m = sel.value === TPL_ID ? getTemplateMatch() : Object.hasOwn(reg, sel.value) ? reg[sel.value] : null;
       if (m && m !== App.match) {
+        if (!liveMayLeave()) { liveLog(LIVE_STAY); buildMatchSel(); $("#liveLog").scrollIntoView({ block: "nearest" }); return; }   // 選びを、いまの試合に戻す。訳は、見える所まで送る
+        if (liveState.back && m === liveState.back.match) { liveExit(); return; }   // 開く前の試合なら、開く前の様子へ戻る（#208）
         setMatch(m);
         toast(`試合を切替 — ${m.meta.competition} ${m.meta.stage}`, "gold");
       }
@@ -1259,6 +1268,7 @@ self.onmessage = (e) => {
 
   /* ----------------------------- インスペクタ ----------------------------- */
   const selectPlayer = (team, no) => {
+    if (inspEdit && (inspEdit.team !== team || inspEdit.no !== no)) closeInspEdit();   // 前の選手に「適用」させない（#266）
     App.selected = { team, no };
     const T = App.match.teams[team];
     const p = T.squad.find(q => q.no === no);
@@ -1277,6 +1287,53 @@ self.onmessage = (e) => {
     updateInspector(true);
   };
   // #89: 能力値・名前の編集（シナリオ級上書き → 結果再計算）
+  // 開いている編集の欄（#266）: 開いたときの試合・仮定（実試合なら null）・選手と、書きかけの印、退場の時刻
+  let inspEdit = null;
+  // 欄を閉じて空にする。書きかけが在ったときだけ、入れなかったことを知らせる
+  const closeInspEdit = () => {
+    const was = inspEdit, f = $("#inspEditForm");
+    inspEdit = null;
+    if (!was) return;
+    const inside = f.contains(document.activeElement);
+    f.style.display = "none"; f.replaceChildren();
+    if (was.draft) toast(`${was.name} の編集は、適用せずに閉じました`, "info");
+    if (inside) $("#inspEditBtn").focus();   // #42: 消えた欄の中に、フォーカスを残さない
+  };
+  // 押したときの試合・仮定・選手が、開いたときと同じか。1 つでも違えば、入れずに閉じる
+  const inspEditSame = () => {
+    const was = inspEdit, s = App.selected;
+    if (was && was.match === App.match && was.scenario === App.scenario && s && s.team === was.team && s.no === was.no) return true;
+    if (was) was.draft = false;
+    closeInspEdit();
+    toast("仮定か試合が替わったので、入れずに閉じました", "error");
+    return false;
+  };
+  const canDismissAt = (team, no, t) => {
+    const pres = E.presenceOf(App.match, activeScenario(), team, no);
+    return !!pres && t >= pres.from && t < pres.to && App.match.teams[team].squad.find(q => q.no === no)?.pos !== "GK";
+  };
+  const dismissLabel = (t) => `🟥 ${S.tToLabel(App.match, t)} 退場`;
+  const autoShapeLabel = (team, t) => `自動 (${F.SHAPE_LABELS[F.tenManShapeFor(E.rosterAt(App.match, activeScenario(), team, t).shape)]})`;
+  // 退場の札・入れる時刻・「自動」の形を、いまの時刻へ一緒に進める（updateInspector から 0.5 秒ごと）
+  const tickInspEdit = () => {
+    const b = inspEdit && $("#edDismiss");
+    if (!b) return;
+    const { team, no } = inspEdit, can = canDismissAt(team, no, App.t);
+    b.disabled = !can;   // もう居ない時刻では押せない
+    if (!can) return;
+    inspEdit.dismissT = App.t;
+    b.textContent = dismissLabel(App.t);
+    const auto = $("#edDismissShape option");
+    if (auto) auto.textContent = autoShapeLabel(team, App.t);
+  };
+  // 選手の欄ごと閉じる。中にフォーカスが在ったら、名簿のその選手の行（見えなければ、名簿を開くボタン）へ移す
+  const closeInspector = (inside, team, no) => {
+    $("#inspector").classList.remove("open");
+    if (!inside) return;
+    const row = App.rosterTab === team ? $(`#plist [data-no="${CSS.escape(String(no))}"]`) : null;
+    if (row) row.tabIndex = -1;
+    focusSeen(row, $("#toggleL"), $("#rosterTabs button"));
+  };
   const ATTR_KEYS = [["pac","速度"],["sta","持久"],["def","守備"],["att","攻撃"],["tec","技術"],["aer","空中"]];
   const buildInspEdit = () => {
     const sel = App.selected; if (!sel) return;
@@ -1288,17 +1345,22 @@ self.onmessage = (e) => {
        <input type="range" min="20" max="99" value="${A[k]}" data-attr="${k}" style="flex:1">
        <span class="num" data-num="${k}" style="width:24px;text-align:right">${A[k]}</span></label>`);
     // #81: 退場（数的不利 what-if）— 在場中・非GKのみ・現在時刻で発生
-    const pres = E.presenceOf(App.match, activeScenario(), sel.team, sel.no);
-    const canDismiss = p.pos !== "GK" && pres && App.t >= pres.from && App.t < pres.to;
+    const canDismiss = canDismissAt(sel.team, sel.no, App.t);
+    inspEdit = { match: App.match, scenario: App.scenario, team: sel.team, no: sel.no, name: (nm && nm.ja) || p.ja, draft: false, dismissT: App.t };
     putMarkup($("#inspEditForm"), markup`<label style="display:block;font-size:11px">名前<input type="text" id="edName" value="${(nm && nm.ja) || p.ja}" style="width:100%"></label>${rows}<div style="display:flex;gap:6px;margin-top:6px"><button class="btn" id="edApply">適用</button><button class="btn" id="edReset">リセット</button></div>${canDismiss ? markup`<div style="display:flex;gap:6px;margin-top:6px;align-items:center">
-           <button class="btn danger" id="edDismiss" title="この時刻に退場（what-if）— チームは10人に">🟥 ${S.tToLabel(App.match, App.t)} 退場</button>
+           <button class="btn danger" id="edDismiss" title="この時刻に退場（what-if）— チームは10人に">${dismissLabel(inspEdit.dismissT)}</button>
            <select class="sel" id="edDismissShape" title="10人リシェイプ" style="flex:1">
-             <option value="">自動 (${F.SHAPE_LABELS[F.tenManShapeFor(E.rosterAt(App.match, activeScenario(), sel.team, App.t).shape)]})</option>
+             <option value="">${autoShapeLabel(sel.team, inspEdit.dismissT)}</option>
              ${["10_441","10_432","10_531"].map(k => markup`<option value="${k}">${F.SHAPE_LABELS[k]}</option>`)}
            </select></div>` : EMPTY}<div class="chip est" style="margin-top:4px">能力値=モデル推定・編集はwhat-if（記録は不変）。危険度の重みが変わります。持久を変えたときと、得点が変わったときは、選手の動きも変わります。</div>`, "inspedit");
     $("#inspEditForm").querySelectorAll("input[type=range]").forEach(r =>
-      r.oninput = () => { $("#inspEditForm").querySelector(`[data-num="${CSS.escape(r.dataset.attr)}"]`).textContent = r.value; });
+      r.oninput = () => { $("#inspEditForm").querySelector(`[data-num="${CSS.escape(r.dataset.attr)}"]`).textContent = r.value; draft(); });
+    // 書きかけ = 欄の値が、開いたときと違う
+    const values = () => [$("#edName").value, ...[...$("#inspEditForm").querySelectorAll("input[type=range]")].map(r => r.value)].join("\n");
+    const first = values(), draft = () => { if (inspEdit) inspEdit.draft = values() !== first; };
+    $("#edName").oninput = draft;
     $("#edApply").onclick = () => {
+      if (!inspEditSame()) return;
       const newName = $("#edName").value.trim();
       const nameOv = newName && newName !== p.ja ? { ja: newName, name: newName, label: newName } : null;
       if (nameOv) {
@@ -1314,39 +1376,43 @@ self.onmessage = (e) => {
       $("#inspEditForm").querySelectorAll("input[type=range]").forEach(r => ov[r.dataset.attr] = +r.value);
       (next.attrOverrides ??= {})[sel.team] ??= {}; next.attrOverrides[sel.team][sel.no] = ov;
       if (nameOv) { (next.nameOverrides ??= {})[sel.team] ??= {}; next.nameOverrides[sel.team][sel.no] = nameOv; }
-      refreshScenario(next);
-      $("#inspEditForm").style.display = "none";
+      inspEdit.draft = false;   // 値は読み取った。閉じるときに「適用せずに」と出さない
+      refreshScenario(next);    // 欄は、この中で閉じる
       selectPlayer(sel.team, sel.no);
     };
     $("#edReset").onclick = () => {
+      if (!inspEditSame()) return;
+      inspEdit.draft = false;
       if (App.scenario) {
         const next = S.fork(App.match, App.scenario);   // 適用と同じく、写しから消す（#216）
         if (next.attrOverrides && next.attrOverrides[sel.team]) delete next.attrOverrides[sel.team][sel.no];
         if (next.nameOverrides && next.nameOverrides[sel.team]) delete next.nameOverrides[sel.team][sel.no];
         refreshScenario(next);
       }
-      $("#inspEditForm").style.display = "none";
+      closeInspEdit();
       selectPlayer(sel.team, sel.no);
     };
     // #81: 退場 what-if の適用
     $("#edDismiss") && ($("#edDismiss").onclick = () => {
+      if (!inspEditSame()) return;
+      const { dismissT, draft: unsent } = inspEdit, inside = $("#inspector").contains(document.activeElement);
       const sc = forkIfActual();
       const reshape = $("#edDismissShape").value || undefined;
-      const r = S.withOutage(App.match, sc, sel.team, { t: App.t, no: sel.no, kind: "red-card", ...(reshape ? { reshape } : {}) });
-      if (!r.validation.ok) { toast(r.validation.errors[0], "error"); return; }
-      refreshScenario(r.scenario);
+      const r = S.withOutage(App.match, sc, sel.team, { t: dismissT, no: sel.no, kind: "red-card", ...(reshape ? { reshape } : {}) });
+      if (!r.validation.ok) { inspEdit.scenario = App.scenario; toast(r.validation.errors[0], "error"); return; }
+      inspEdit.draft = false;
+      refreshScenario(r.scenario);   // 欄は、この中で閉じる
       const T = App.match.teams[sel.team];
-      toast(`🟥 ${p.ja} 退場 — ${T.name}は10人（${r.dropped ? `後続の交代${r.dropped}件を取り下げ・` : ""}what-if）`, "red");
-      $("#inspEditForm").style.display = "none";
-      $("#inspector").classList.remove("open");
+      toast(`🟥 ${S.tToLabel(App.match, dismissT)} ${p.ja} 退場 — ${T.name}は10人（${r.dropped ? `後続の交代${r.dropped}件を取り下げ・` : ""}what-if）${unsent ? "（能力値などの書きかけは、適用していません）" : ""}`, "red");
+      closeInspector(inside, sel.team, sel.no);
     });
   };
   $("#inspEditBtn") && ($("#inspEditBtn").onclick = () => {
     const f = $("#inspEditForm");
     if (f.style.display === "none") { buildInspEdit(); f.style.display = "block"; }
-    else f.style.display = "none";
+    else closeInspEdit();
   });
-  $("#inspClose").onclick = () => { App.selected = null; $("#inspector").classList.remove("open"); $("#inspEditForm").style.display = "none"; buildRoster(); };
+  $("#inspClose").onclick = () => { const was = App.selected, inside = $("#inspector").contains(document.activeElement); if (inspEdit) inspEdit.draft = false; closeInspEdit(); App.selected = null; buildRoster(); closeInspector(inside, was?.team, was?.no); };
 
   let lastInspect = 0;
   let metAsked = null;   // 代謝の計算を最後に頼んだ「世界と選手」の鍵（#216）
@@ -1354,6 +1420,7 @@ self.onmessage = (e) => {
     if (!App.selected) return;
     if (!force && performance.now() - lastInspect < 500) return;
     lastInspect = performance.now();
+    tickInspEdit();
     const { team, no } = App.selected;
     const dist = E.distanceCovered(App.match, activeScenario(), team, no, App.t);
     $("#inspDist").textContent = fmtDist(dist);
@@ -1976,6 +2043,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       if (liveState.session) {
         liveState.session = R.live.withCfg(liveState.session, cfg);
         liveState.team = null;
+        clearLivePick();   // 前の名簿の番号が並んだ欄を残さない（#208）
         liveRebuild(); liveSave(); liveRenderBar();
       } else setMatch(m);
       $("#customErr").textContent = "";
@@ -1986,8 +2054,11 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     }
   };
   $("#customBack").onclick = () => {
-    setMatch(getTemplateMatch());
+    if (!liveMayLeave()) { $("#customErr").textContent = LIVE_STAY; $("#customErr").scrollIntoView({ block: "nearest" }); return; }
+    $("#customErr").textContent = "";
     $("#modalCustom").classList.remove("open");
+    if (liveState.back && liveState.back.match === getTemplateMatch()) { liveExit(); return; }   // 開く前がひな形なら、開く前の様子へ戻る（#208）
+    setMatch(getTemplateMatch());
     toast("既定のテンプレ（チームA×チームB）に戻しました", "blue");
   };
 
@@ -2065,6 +2136,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
 
   /* ---- #91: シナリオ JSON 往復（端末内のみ・送信/蓄積なし・golden安全） ---- */
   const bMsg = (t, err) => { const el = $("#bundleMsg"); if (el) { putText(el, t, "bmsg"); el.classList.toggle("err", !!err); } };
+  // 返す値: true = 取り込んだ／false = 断った（データが読めない）／null = ライブの記録を保存できないので、試合を替えなかった
   const applyBundle = (text, src) => {
     // 反映の順番（SEC-01）: 1) 文書全体を形だけ確かめる 2) エンジンの控えを消す 3) 候補の試合で解析する
     //   4) 合格なら試合を差し替える。不合格なら控えを消し直し、いまの試合と利用者の作業はそのまま残す。
@@ -2074,6 +2146,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     catch (e) { bMsg("⚠ JSON 解析に失敗: " + (e && e.message), true); return false; }
     const shape = R.inputs.bundle(obj);
     if (!shape.ok) { bMsg("⚠ 取り込めない形です: " + errText(shape.errors), true); return false; }
+    const swaps = !!obj.customMatch || (typeof obj.match === "string" && hasMatch(obj.match) && obj.match !== App.match.meta.id);
+    if (swaps && !liveMayLeave()) { bMsg(LIVE_STAY, true); $("#bundleMsg").scrollIntoView({ block: "nearest" }); return null; }
     dropEngineCaches();
     const fail = (msg) => { dropEngineCaches(); bMsg(msg, true); return false; };
     // #91残: バンドルは自己完結 — customMatch があれば未較正試合を候補として再構築する。
@@ -2092,7 +2166,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     if (!r.validation || !r.validation.ok) return fail("⚠ 検証NG: " + errText(r.validation && r.validation.errors));
     if (cand !== App.match) setMatch(cand);
     refreshScenario(r.scenario);
-    if (r.frame) App.editFrame = r.frame;
+    if (r.frame) openFrame(r.frame);
     $("#modalCustom").classList.remove("open");
     toast("シナリオを取り込みました（端末内）" + (src ? "・" + src : ""), "blue");
     return true;
@@ -2135,7 +2209,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     let text = null;
     try { text = localStorage.getItem(LS_KEY); } catch { /* 読めない端末 */ }
     if (!text) { bMsg("⚠ 端末に保存されたシナリオがありません", true); return; }
-    if (applyBundle(text, "端末")) return;
+    if (applyBundle(text, "端末") !== false) return;
     // 断った: 端末の保存は消さない。選ぶまで「端末に保存」で上書きさせない（理由は #bundleMsg）
     showHold("scenario", $("#bundleHold"), {
       why: "端末に保存されていたシナリオを読み込めませんでした（理由は上）",
@@ -2161,7 +2235,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     { k: "red", label: "🟥 退場", type: "red" },
     { k: "sub", label: "🔁 交代", type: "sub" },
   ];
-  const liveState = { session: null, team: null, lastBuilt: null };
+  // endChoice = 同点の案内で選んだこと／back = 開く前の様子（#208。閉じると戻る）
+  // saved = 最後の保存が書けたか（false の間は、帯にずっと知らせる）／rebuilt = 作り直しが終わりまで行ったか
+  const liveState = { session: null, team: null, lastBuilt: null, endChoice: null, back: null, saved: null, rebuilt: false };
 
   const liveTimeNow = () => (liveState.session ? R.live.tAt(liveState.session, Date.now()) : 0);
 
@@ -2209,12 +2285,22 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   // 自動保存: 形式は既存のバンドルそのまま。手動保存（#bundleStore）を上書きしないよう
   // スロットだけ分ける。ライブは試合中に画面を閉じられるので、入力のたびに書く。
   const LIVE_LS = "rpdx.live.autosave.v1";
+  // 返す値は、書けたか（#208）。作り直しが途中で止まった記録は書かない — 前の保存を残し、「続きから」で止まる前へ戻れるようにする
   const liveSave = () => {
-    if (!liveState.session) return;
-    if (holds.live) return;   // 断った自動保存は、扱いを選ぶまで上書きしない（SEC-01）
-    try {
+    if (!liveState.session) return false;
+    if (holds.live) return false;   // 断った自動保存は、扱いを選ぶまで上書きしない（SEC-01）
+    const before = liveState.saved;
+    liveState.saved = false;
+    if (liveState.rebuilt) try {
       localStorage.setItem(LIVE_LS, R.scenlib.serializeBundle(App.match, E.actualScenario(App.match), null, { live: liveState.session }));
+      liveState.saved = true;
     } catch { /* 保存不可の端末でも動作は続ける */ }
+    if (liveState.saved !== before) liveUnsaved();
+    return liveState.saved;
+  }, liveUnsaved = () => {   // 書けていない間は、帯の「停止中」などの後ろに、ずっと足して出す（liveRenderBar の終わりでも呼ぶ）
+    const el = $("#liveState"), note = " ⚠ 端末に保存できていません。閉じると、保存できていない記録は消えます";
+    const base = (el.textContent || "").split(note)[0];
+    el.textContent = liveState.saved === false ? base + note : base;
   };
   const liveHasSaved = () => { try { return !!localStorage.getItem(LIVE_LS); } catch { return false; } };
   // 前回の続き。反映の順番（SEC-01）どおり、全体を確かめてから差し替える。失敗は握りつぶさず、
@@ -2269,16 +2355,19 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     catch (e) { return reject("記録から試合を作れません: " + (e && e.message)); }
     liveState.session = r.live;
     liveState.team = null;
+    clearLivePick();
     liveRebuild(); liveRenderBar();
     liveLog(`前回の続きから復帰しました（${E.clockAt(App.match, R.live.tAt(liveState.session, Date.now())).disp}・停止中）`);
     return true;
   };
 
   const liveRebuild = () => {
+    liveState.rebuilt = false;        // 途中で止まったら false のまま（liveSave が書かない）
     const m = R.live.matchOf(liveState.session);
     liveState.lastBuilt = m;
-    setMatch(m);
+    setMatch(m, { live: true });
     App.playing = false;              // 時刻は壁時計が決めるので、通常の再生は使わない
+    liveState.rebuilt = true;
   };
 
   const liveLog = (msg) => { const el = $("#liveLog"); if (el) el.textContent = msg; };
@@ -2324,8 +2413,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const hasExtra = !!(m.time && m.time.h3);
     // 出す条件: 最後のピリオドの終端に達していて、同点で、まだ断られていない
     const show = end.atEnd && end.tied && liveState.endChoice !== "no" && !pkState.mode;
-    box.style.display = show ? "" : "none";
-    if (!show) { box.replaceChildren(); return; }
+    if (!show) { clearLiveEnd(); return; }
+    box.style.display = "";
     if (box.dataset.k === (hasExtra ? "pk" : "ex")) return;   // 同じ状態なら描き直さない
     box.dataset.k = hasExtra ? "pk" : "ex";
     box.replaceChildren();
@@ -2354,6 +2443,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     }
     add("このまま終了", "選択せずに終了する", () => { liveState.endChoice = "no"; liveRenderEnd(); });
     if (first) first.focus();   // #42: キーボードで選べるようにフォーカスを移す
+  }, clearLiveEnd = () => {   // 案内を閉じて空にする。鍵も消す（残すと、次に出すときに、ボタンの無い枠になる）
+    const box = $("#liveEnd");
+    box.style.display = "none"; box.replaceChildren(); box.dataset.k = "";
   };
 
   // PK 戦モードへ入る（記録の種類も PK 戦へ揃える）
@@ -2372,6 +2464,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     // #105: 下部シートが出ている間は ⚙📈 トグルを上へ逃がす（CSS 側が body.live-on を見る）
     document.body.classList.toggle("live-on", !!liveState.session);
     if (!liveState.session) return;
+    // ライブ中は編集できない。押すと訳が出るように、disabled ではなく aria-disabled にする（#208）
+    $("#btnEdit").setAttribute("aria-disabled", "true");
     const running = R.live.isRunning(liveState.session);
     bar.classList.toggle("running", running);
     $("#liveStart").textContent = running ? "❚❚ 一時停止" : "▶ 開始";
@@ -2429,6 +2523,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       eg.dataset.built = "1";
     }
     applyHolds();   // 作り直したボタンにも「選ぶまで押せない」を反映する
+    liveUnsaved();
   };
 
   // 交代は「誰と誰か」が要るので、番号を押して選ぶ 2 段の入力にする。
@@ -2484,7 +2579,52 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     liveRenderBar();
   };
 
+  /* ---- 入る前の様子を控えて戻す（#208） ----
+     試合を替える入口は setMatch の 1 つ。前の試合の持ち物は、そこから呼ぶ leaveModes が必ず片付ける。
+     ライブだけは、閉じたときに戻れるよう、開く前の様子を liveState.back に控える。 */
+  const LIVE_STAY = "⚠ 試合は替えていません。ライブの記録を、端末に保存できていないためです。替えるなら、先に「✕ 終了」を押してください（保存できていない記録は消えます）";
+  // 記録が在る = 時計・出来事・交代・PK のどれかが空でない。無ければ、閉じるときに書かない（前のライブの保存を、空で上書きしない）
+  const liveHasRecord = () => [liveState.session.clock, liveState.session.events, liveState.session.subs, liveState.session.pk].some((x) => (x || []).length > 0);
+  // 別の試合へ替えてよいか。記録が在るのに書けないときだけ、替えない（一覧・既定に戻る・取り込みが、setMatch の前に聞く）
+  const liveMayLeave = () => !liveState.session || !!holds.live || !liveHasRecord() || liveSave();
+  // 交代・時計合わせ・アディショナルタイムの小さい欄を閉じて空にする
+  const clearLivePick = () => { const w = $("#liveSubPick"); w.style.display = "none"; w.replaceChildren(); };
+  // 記録を書いてから、ライブの持ち物を空にする（App.match を替える前に呼ぶ）。返す値は、知らせに要ること
+  const endLive = () => {
+    const held = !!holds.live, record = liveHasRecord(), saved = !held && record && liveSave();
+    liveState.session = null; liveState.team = null; liveState.endChoice = null; liveState.back = null;
+    clearLivePick(); clearLiveEnd();
+    for (const id of ["#customErr", "#bundleMsg"]) if ($(id).textContent === LIVE_STAY) $(id).textContent = "";   // 「先に ✕ 終了」は、終わったら嘘になる（ほかの断る文は残す）
+    $("#liveTeams").dataset.built = "";
+    $("#liveBar").style.display = "none";
+    document.body.classList.remove("live-on");
+    $("#btnEdit").removeAttribute("aria-disabled");
+    return { held, record, saved };
+  };
+  // PK の画面とライブを閉じる。ライブでなければ何もしない（null）
+  const closeLive = () => {
+    if (!liveState.session) return null;
+    const inside = $("#liveBar").contains(document.activeElement);
+    if (pkState.open) pkOpen(false);
+    return { ...endLive(), inside };
+  };
+  const LIVE_HELD = "。保存されていたデータは、端末に残っています。ライブを開くと選べます";
+  // 閉じたあとの知らせとフォーカス。帯はもう無いので、画面の下の知らせで出す
+  const afterLive = (end, text) => {
+    const lost = end.record && !end.saved;   // 記録を失った知らせは、読み切れるように長く残す
+    toast(text + (end.held ? (end.record ? "（いま入れた記録は、残っていません）" : "") + LIVE_HELD : ""), lost ? "error" : "info");
+    if (end.inside) focusSeen($("#btnLive"), $("#tlToggle"));
+  };
+
   const liveEnter = () => {
+    // 控える前に見直しを終える（控えの時刻・速さ・画角が、見直しの物にならないように）
+    if (App.replay) endGoalReplay();
+    const editing = !!App.editFrame;
+    if (!liveState.session) liveState.back = { match: App.match, t: App.t, scenario: App.scenario, scenarios: App.scenarios,
+      rosterTab: App.rosterTab, zoneView: App.zoneView, cam: App.camPreset, frame: App.editFrame, hist: App.editHist };
+    setPlaying(false);
+    clearAdvice();
+    liveState.endChoice = null; liveState.saved = null;
     // 既にカスタム試合（未較正）を開いているなら、その名簿をそのまま土台にする。
     // ライブ用に別の名簿を作らせない（#182: 既存のカスタム試合の経路を使う）。
     const cfg = liveCfgFromMatch(App.match) || G.template();
@@ -2503,16 +2643,22 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     }
     const bad = saved ? liveSavedShape(saved).why : null;
     if (bad) { liveHoldSaved(saved, bad); return; }
-    liveLog(liveHasSaved()
-      ? "チームを選んで開始してください（前回の続きは「続きから」で戻せます）"
-      : "チームを選び、開始を押してから、起きたことをタップしてください");
+    liveLog((liveHasSaved()
+      ? "チームを選んで開始してください（前回の続きは「続きから」で戻せます。入力か開始をすると、前回の記録は上書きされます）"
+      : "チームを選び、開始を押してから、起きたことをタップしてください")
+      + (editing ? "。編集の続きには、「✕ 終了」で閉じると戻ります（別の試合へ替えると、戻りません）" : ""));
   };
 
+  // 閉じる。開く前の試合・時刻・仮定・名簿の札・目線・画角・編集の続きに戻る
   const liveExit = () => {
-    liveState.session = null;
-    $("#liveBar").style.display = "none";
-    $("#liveTeams").dataset.built = "";
-    setMatch(getTemplateMatch());
+    const back = liveState.back, end = closeLive();
+    if (!end) return;
+    setMatch(back.match, { restore: back });
+    if (back.frame) setEditMode(true, { frame: back.frame, hist: back.hist });
+    setPlaying(false);
+    const [a, b] = teamOrder().map((k) => App.match.teams[k].name);
+    afterLive(end, `ライブを終了しました。${a} × ${b} の ${E.clockAt(App.match, App.t).disp} に戻りました`
+      + (end.held || !end.record ? "" : end.saved ? "（記録は「続きから」で戻せます）" : "（端末に保存できなかった記録は、残っていません）"));
   };
 
   /* ---------------- PK コース記録（#189） ----------------
@@ -2785,7 +2931,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     pkState.open = on;
     $("#pkPanel").style.display = on ? "block" : "none";
     $("#liveEvents").style.display = on ? "none" : "";
-    if (!on) { pkExitMode(); return; }
+    // 試合中の PK は、画角だけを替えている。閉じたら、選んである画角へ戻す（全画面の分は pkExitMode が戻す）
+    if (!on) { if (pkState.mode) pkExitMode(); else if (renderer) renderer.setPreset(App.camPreset); return; }
     pkBuildGrid(); pkReset(); pkFillWho(); pkRenderTally();
     for (const el of document.querySelectorAll("#pkPanel .pk-b, #pkPanel .pk-res")) el.classList.remove("on");
     // PK 戦のときだけ全画面。試合中の PK は試合を見ながら記録するので分析画面のまま。
@@ -2855,6 +3002,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       if (!f) return;
       const rd = new FileReader();
       rd.onload = () => {
+        if (!liveState.session) return;   // 読み終わる前にライブを閉じた
         const r = SCN.parseShootout(rd.result);
         if (r.error) { liveLog("⚠ 読み込み失敗: " + r.error); return; }
         // 記録だけを差し替える（試合・イベント・交代には触らない）
@@ -2995,6 +3143,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       if (!chk.ok) { liveLog("⚠ この名前は使えません: " + errText(chk.errors)); return; }
       liveState.session = R.live.withCfg(liveState.session, cfg);
       liveState.team = null;
+      const pick = $("#liveSubPick"); pick.style.display = "none"; pick.replaceChildren();   // 前のチームの番号が並んだ欄を残さない（#208）
       liveRebuild(); liveSave(); liveRenderBar();
       liveLog(`${teamOrder().map((k) => App.match.teams[k].name).join(" × ")} で記録します`);
     };
@@ -3042,23 +3191,51 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     if (el) el.textContent = E.clockAt(App.match, App.t).disp;
   };
 
-  const setMatch = (m) => {
+  // 画面に見えている始めの 1 つへ、フォーカスを移す（閉じた引き出しは、画面の横の外に在る）
+  const focusSeen = (...els) => {
+    const el = els.find((x) => { const r = x && x.getBoundingClientRect(); return !!r && r.width > 0 && r.right > 0 && r.left < window.innerWidth; });
+    if (el) el.focus({ preventScroll: true });
+  };
+  // 交代の助言と、名簿の ✎ の行を片付ける
+  const clearAdvice = () => { renderSuggestions(null); $("#subErrors").textContent = ""; rosterEdit = null; };
+  // 前の試合の持ち物を片付ける（#208）。live = ライブの作り直しのとき。閉じたライブが在れば、知らせに要ることを返す
+  const leaveModes = ({ live }) => {
+    setEditMode(false);
+    closeInspEdit();
+    if (live) return null;
+    clearAdvice();
+    return closeLive();
+  };
+  // 試合を替える入口は、ここ 1 つ。live を付けるのは liveRebuild だけ・restore（開く前の様子）を付けるのは liveExit だけ。
+  // 値を入れ終えてから、1 回だけ描く
+  const setMatch = (m, { live = false, restore = null } = {}) => {
+    if (App.replay) endGoalReplay();   // 先に終える（残すと、終わりに前の試合の時刻へ跳ぶ）
+    const ended = leaveModes({ live });
     App.match = m;
-    App.scenario = null; App.scenarios = [];
-    App.t = 0; App.selected = null; App.pickOut = null; App.pickIn = null;
+    App.scenario = restore ? restore.scenario : null; App.scenarios = restore ? restore.scenarios : [];
+    App.t = restore ? restore.t : 0; App.selected = null; App.pickOut = null; App.pickIn = null;
     App.editorSel = null; App.editorDrag = null;
     App.lastIx = null; App.lastField = null; App.lastZone = null;
     App.lastPsy = null; App.lastPsySel = null; App.hotZone = null;
     App.speedMap.clear(); App.sprintSet.clear();
-    App.zoneView = "BOTH";
+    App.zoneView = restore ? restore.zoneView : "BOTH";
+    App.rosterTab = restore ? restore.rosterTab : teamOrder()[1] || teamOrder()[0];
     dropEngineCaches(); curveStore.clear(); trailCache.clear();
     App.tackle = null;
     renderer.setMatch(m);
-    App.rosterTab = teamOrder()[1] || teamOrder()[0];
+    if (restore) {
+      App.camPreset = restore.cam;
+      renderer.setPreset(restore.cam);
+      document.querySelectorAll("#viewbar .cam").forEach(x => x.classList.toggle("on", x.dataset.cam === restore.cam));
+    }
     buildStatic();
     updateSubSlots();
+    drawEditor();
     $("#inspector").classList.remove("open");
     ensureCurveFor(E.actualScenario(m), { includeGK: false }, () => {});
+    if (isSim()) computeOutcome(App.scenario);
+    if (ended) afterLive(ended, "ライブを終了しました" + (ended.held || !ended.record ? "" : ended.saved
+      ? "。記録は端末に在り、「🔴 ライブ」→「続きから」で戻れます" : "（端末に保存できなかった記録は、残っていません）"));
   };
 
   /* ------------------------------ 3D操作 ------------------------------ */
@@ -3079,15 +3256,18 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   });
 
   /* -------- #82: 停止フレームの手動編集（選手・ボール・審判の座標） -------- */
-  const setEditMode = (on) => {
+  // 開く入口は全部ここを通る（ボタン・?edit=1・取り込み・共有リンク・ライブを閉じたあと）。frame / hist = 続きから開く。
+  // 返す値は、頼んだとおりになったか。ライブ中は開かず、訳を出す（#208）
+  const setEditMode = (on, { frame = null, hist = null } = {}) => {
+    if (on && liveState.session) { liveLog("ライブ中は編集できません。「✕ 終了」で閉じると使えます"); $("#liveLog").scrollIntoView({ block: "nearest" }); return false; }
     if (on) {
       setPlaying(false);
-      App.editFrame = E.editFrameAt(App.match, activeScenario(), App.t);
+      App.editFrame = frame || E.editFrameAt(App.match, activeScenario(), App.t);
       App.editSel = null;
       renderer.editMode = true;
       renderer.setPreset("tactical");                 // 俯瞰＝タップ精度が最良
       document.querySelectorAll("#viewbar .cam").forEach(x => x.classList.toggle("on", x.dataset.cam === "tactical"));
-      resetEditHist();                                // #133: 履歴を初期化
+      if (hist) { App.editHist = hist; updateEditButtons(); } else resetEditHist();   // #133: 履歴を初期化
       renderEditAnalysis();
     } else {
       App.editFrame = null; App.editSel = null; App.editHist = null;
@@ -3095,6 +3275,12 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     }
     $("#btnEdit") && $("#btnEdit").classList.toggle("on", on);
     $("#editBar") && $("#editBar").classList.toggle("open", on);
+    document.body.classList.toggle("edit-on", on);
+    return true;
+  };
+  // 外から来た編集フレームを開く。時刻も、そのフレームの時刻に合わせる
+  const openFrame = (frame) => {
+    if (setEditMode(true, { frame })) App.t = clamp(frame.t, 0, E.playedRange(App.match).t1);
   };
   const renderEditAnalysis = () => {
     const el = $("#editAnalysis");

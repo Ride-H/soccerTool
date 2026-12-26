@@ -1,0 +1,600 @@
+// #208・#266 ライブ・編集・試合の切り替え: 前の試合の持ち物が残らないこと・ライブを閉じると開く前に戻ることを、画面の部品を通して確かめる。
+// ui.mjs をそのまま（終わりに、見るための窓を 1 つ足して）、小さい偽の画面の上で動かす。偽の画面は本物のひな形から組み立てる:
+//   class は本物の集まり・中身を替えると中の id も消える・disabled のボタンは押せない・見えない物と消えた物にはフォーカスが残らない。
+// 危険度の曲線・結果の計算・描画は、中身の要らない偽物に替える（この試験が見るのは、画面の出入りだけ）。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { RPDX, MATCHES, evalFile } from "./load.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url)), appDir = join(here, "..", "app");
+evalFile(join(appDir, "markup.mjs"));
+const { live: L, generic: G, engine: E, subs: S, scenlib: SCN } = RPDX;
+const UI = readFileSync(join(appDir, "ui.mjs"), "utf8");
+const HTML = readFileSync(join(appDir, "index.template.html"), "utf8").replace(/^[\s\S]*<body>/, "").replace(/<script[\s\S]*$/, "");
+
+/* ------------------------------ 偽の画面 ------------------------------ */
+const VOID = new Set(["input", "br", "img", "hr", "meta", "link"]);
+const unesc = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+const camel = (s) => s.replace(/-(\w)/g, (_, c) => c.toUpperCase());
+const makeDom = () => {
+  const doc = { active: null, phone: false, sent: [] };   // sent = 見える所へ送った部品と、そのときの文
+  // 選択子: タグ・#id・.class・[属性]・[属性=値] と、その組み合わせ・子孫・コンマ
+  const parts = (sel) => sel.split(",").map((x) => x.trim().match(/(?:\[[^\]]*\]|[^\s[])+/g).map((c) => {
+    const t = /^[a-z][\w-]*/i.exec(c), out = { tag: t && t[0].toLowerCase(), cls: [], attr: [] };
+    for (const m of c.replace(/\[[^\]]*\]/g, "").matchAll(/([#.])((?:\\.|[\w-])+)/g)) m[1] === "#" ? out.attr.push(["id", m[2]]) : out.cls.push(m[2]);
+    for (const m of c.matchAll(/\[([\w-]+)(?:=(?:"([^"]*)"|([^\]"]*)))?\]/g)) out.attr.push([m[1], m[2] ?? m[3]]);
+    return out;
+  }));
+  const fits = (el, c) => (!c.tag || c.tag === el.tag) && c.cls.every((k) => el.classList.contains(k)) && c.attr.every(([k, v]) => el.attrs.has(k) && (v === undefined || el.attrs.get(k) === v));
+  const matches = (el, chain) => {
+    if (!fits(el, chain.at(-1))) return false;
+    let i = chain.length - 2;
+    for (let p = el.parent; p && i >= 0; p = p.parent) if (p.tag && fits(p, chain[i])) i--;
+    return i < 0;
+  };
+  const noopCtx = new Proxy({}, { get: (o, k) => (k in o ? o[k] : k === "measureText" ? () => ({ width: 10 }) : () => noopCtx), set: (o, k, v) => { o[k] = v; return true; } });
+  class El {
+    constructor(tag) {
+      this.tag = tag; this.tagName = tag.toUpperCase(); this.attrs = new Map(); this.kids = []; this.parent = null; this.on = {};
+      this.style = { setProperty(k, v) { this[camel(k)] = v; } };
+      const set = (fn) => { const c = new Set((this.attrs.get("class") || "").split(/\s+/).filter(Boolean)); fn(c); this.attrs.set("class", [...c].join(" ")); };
+      this.classList = { contains: (c) => (this.attrs.get("class") || "").split(/\s+/).includes(c), add: (...a) => set((c) => a.forEach((x) => c.add(x))), remove: (...a) => set((c) => a.forEach((x) => c.delete(x))),
+        toggle: (k, on = !this.classList.contains(k)) => { set((c) => (on ? c.add(k) : c.delete(k))); return on; } };
+      const key = (k) => "data-" + String(k).replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+      this.dataset = new Proxy({}, { get: (_, k) => this.attrs.get(key(k)), set: (_, k, v) => { this.attrs.set(key(k), String(v)); return true; }, deleteProperty: (_, k) => { this.attrs.delete(key(k)); return true; }, has: (_, k) => this.attrs.has(key(k)) });
+    }
+    get id() { return this.attrs.get("id") ?? ""; } set id(v) { this.attrs.set("id", v); }
+    get className() { return this.attrs.get("class") ?? ""; } set className(v) { this.attrs.set("class", v); }
+    get disabled() { return this.attrs.has("disabled"); } set disabled(v) { v ? this.attrs.set("disabled", "") : this.attrs.delete("disabled"); }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === "style") for (const d of String(v).split(";")) { const i = d.indexOf(":"); if (i > 0) this.style[camel(d.slice(0, i).trim())] = d.slice(i + 1).trim(); } }
+    getAttribute(k) { return this.attrs.get(k) ?? null; } removeAttribute(k) { this.attrs.delete(k); }
+    get children() { return this.kids.filter((k) => k instanceof El); } get firstChild() { return this.kids[0] ?? null; } hasChildNodes() { return this.kids.length > 0; }
+    get textContent() { return this.kids.map((k) => (k instanceof El ? k.textContent : k)).join(""); }
+    set textContent(s) { this.replaceChildren(); if (String(s ?? "") !== "") this.kids = [String(s)]; }
+    replaceChildren(...c) { for (const k of this.kids) if (k instanceof El) k.parent = null; this.kids = []; this.append(...c); }
+    append(...c) { for (const k of c) { if (k instanceof El) { k.remove(); k.parent = this; } this.kids.push(k); } }
+    appendChild(c) { this.append(c); return c; }
+    remove() { if (this.parent) { this.parent.kids = this.parent.kids.filter((k) => k !== this); this.parent = null; } }
+    contains(x) { for (; x; x = x.parent) if (x === this) return true; return false; }
+    set innerHTML(html) {
+      this.replaceChildren(); this._v = undefined;
+      let at = this;
+      for (const m of html.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<\/([\w-]+)\s*>|<([\w-]+)((?:\s+[^\s=>/]+(?:="[^"]*")?|\s+)*)\s*\/?>|([^<]+)/g)) {
+        if (m[1]) { let p = at; while (p !== this && p.tag !== m[1].toLowerCase()) p = p.parent; if (p !== this) at = p.parent; continue; }
+        if (m[4] !== undefined) { if (m[4].trim()) at.kids.push(unesc(m[4])); continue; }
+        const el = new El(m[2].toLowerCase());
+        for (const a of m[3].matchAll(/([^\s=]+)(?:="([^"]*)")?/g)) el.setAttribute(a[1], unesc(a[2] ?? ""));
+        at.append(el);
+        if (!VOID.has(el.tag)) at = el;
+      }
+    }
+    get outer() { return `<${this.tag}${[...this.attrs].filter(([, v]) => v !== "").map(([k, v]) => ` ${k}="${v}"`).join("")}>${this.kids.map((k) => (k instanceof El ? k.outer : k)).join("")}</${this.tag}>`; }
+    get value() {
+      if (this._v !== undefined) return this._v;
+      if (this.tag !== "select") return this.attrs.get("value") ?? (this.tag === "textarea" ? this.textContent : "");
+      const o = this.querySelectorAll("option"), s = o.find((x) => x.attrs.has("selected")) ?? o[0];
+      return s ? s.attrs.get("value") ?? s.textContent : "";
+    }
+    set value(v) { this._v = String(v); }
+    querySelectorAll(sel) { const list = parts(sel), out = []; const walk = (e) => { for (const k of e.children) { if (list.some((c) => matches(k, c))) out.push(k); walk(k); } }; walk(this); return out; }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
+    closest(sel) { const list = parts(sel); for (let e = this; e && e.tag; e = e.parent) if (list.some((c) => matches(e, c))) return e; return null; }
+    addEventListener(k, f) { (this.on[k] ||= []).push(f); }
+    // 見えているか（本物の CSS のうち、この試験に要る決まりだけ）
+    get seen() {
+      if (!doc.root.contains(this)) return false;
+      const phone = doc.phone, live = doc.body.classList.contains("live-on");
+      for (let e = this; e && e.tag; e = e.parent) {
+        if (e.style.display === "none" || e.inert) return false;
+        if (e.id === "timelineWrap" && phone && !e.classList.contains("open")) return false;
+        if (e.id === "tlToggle" && (!phone || live || doc.root.querySelector("#inspector").classList.contains("open"))) return false;
+        if (["toggleL", "toggleR"].includes(e.id) && !phone) return false;
+        if (["inspector", "editBar"].includes(e.id) && !e.classList.contains("open")) return false;
+        if (e.classList.contains("modal-back") && !e.classList.contains("open")) return false;
+      }
+      return true;
+    }
+    getBoundingClientRect() { const off = doc.phone && this.closest("#dockL") && !this.closest("#dockL").classList.contains("shown"); return this.seen ? { left: off ? -500 : 0, top: 0, right: off ? -400 : 100, width: 100, height: 44 } : { left: 0, top: 0, right: 0, width: 0, height: 0 }; }
+    focus() { if (this.seen && !this.disabled && (this.tabIndex != null || ["button", "input", "select", "textarea"].includes(this.tag))) doc.active = this; }
+    click() { if (this.disabled) return; const e = { target: this, stopPropagation() {}, preventDefault() {} }; if (this.onclick) this.onclick(e); for (const f of this.on.click || []) f(e); }
+    scrollIntoView(o) { doc.sent.push([this.id, o, this.textContent, doc.root.querySelector("#matchSel").value]); }
+    getContext() { return noopCtx; } setPointerCapture() {} get clientWidth() { return 300; } get clientHeight() { return 200; }
+  }
+  doc.root = new El("html"); doc.body = new El("body"); doc.root.append(doc.body); doc.body.innerHTML = HTML; doc.El = El;
+  return doc;
+};
+
+/* ------------------------------ 動かす台 ------------------------------ */
+let wall = 1_800_000_000_000;
+Date.now = () => wall;   // 保存に付く時刻も、同じ偽の時計で読む
+const LIVE_LS = "rpdx.live.autosave.v1", SCEN_LS = "rpdx.scenario.v1";
+const PROBE = `
+  globalThis.probe = { liveState, pkState, holds, curveStore, liveRebuild, liveTick, liveSave, refreshScenario, selectPlayer, updateInspector, setEditMode, nudgeSel, undoEdit,
+    get rosterEdit() { return rosterEdit; }, set rosterEdit(v) { rosterEdit = v; }, set lastInspect(v) { lastInspect = v; } };
+})();`;
+const boot = (src, { search = "?play=0", store = new Map(), phone = false } = {}) => {
+  const dom = makeDom(), cams = [], timers = [], win = {}, b = { dom, cams, store, fail: "", breakBuild: 0, frames: 0 };
+  let drawn = null;
+  dom.phone = phone;
+  const $ = (s) => dom.root.querySelector(s);
+  const document = { body: dom.body, documentElement: dom.root, readyState: "complete", title: "", querySelector: $, querySelectorAll: (s) => dom.root.querySelectorAll(s), getElementById: (id) => $("#" + id),
+    createElement: (t) => new dom.El(t), addEventListener() {}, get activeElement() { if (dom.active && !dom.active.seen) dom.active = null; return dom.active ?? dom.body; } };
+  const renderer = { editMode: false, resize() {}, setPreset: (n) => cams.push(n), replayCam: () => cams.push("replay"), pick: () => ({ moved: 0 }), groundAt: () => null,
+    // 本物と同じに、いまの試合のチームから、出ている選手の服の色を読む（別の試合の選手が混ざると、ここで止まる）
+    frame: (_now, _dt, { state }) => { for (const q of state.players) void drawn.teams[q.team].kit.shirt; b.frames++; },
+    setMatch: (m) => { drawn = m; if (b.breakBuild > 0) { b.breakBuild--; throw new Error("作り直しが止まった"); } } };
+  const zero = (m) => Object.fromEntries(m.teamOrder.map((k) => [k, { total: 0, status: "OK", mods: Object.fromEntries(RPDX.danger.MODULES.map((x) => [x, 0])), contrib: [] }]));
+  const R = { ...RPDX, render3d: { create: (_canvas, m) => { drawn = m; return renderer; } },
+    danger: { ...RPDX.danger, curveAsync: (m, sc, o, p, done) => done([{ t: 0, v: {} }, { t: 8, v: {} }]), indexSmooth: zero, fieldAt: () => null, zoneField: () => null, seqAccumAt: () => null },
+    psy: { ...RPDX.psy, teamAt: (m) => Object.fromEntries(m.teamOrder.map((k) => [k, { momentum: 0, cn: 0, ar: 0, mf: 0, hrv: 0 }])), playerAt: () => null, decisionAt: () => null, momentumCurve: () => [] },
+    physio: { ...RPDX.physio, summaryAsync() {} }, tactics: { ...RPDX.tactics, frameAnalysis: () => ({ suggestions: [] }), phaseStrip: () => [] },
+    opponent: { ...RPDX.opponent, htSaturation: () => ({ meanSat: 0, backlog: 0, shareEff: 0 }) },
+    sim: { ...RPDX.sim, attach: (m, sc) => (sc.outcome = { sig: 0, score: { ...m.meta.score }, actualScore: { ...m.meta.score }, added: [], removed: [], teamDelta: Object.fromEntries(m.teamOrder.map((k) => [k, { deltaPct: 0 }])) }) } };
+  const localStorage = { getItem: (k) => { if (b.fail === "all") throw new Error("読めない"); return store.get(k) ?? null; }, setItem: (k, v) => { if (b.fail) throw new Error("書けない"); store.set(k, v); }, removeItem: (k) => { store.delete(k); } };
+  class FileReader { readAsText(f) { const end = () => { this.result = f.text; this.onload(); }; b.reads ? b.reads.push(end) : end(); } }   // b.reads = [] を置くと、読み終わりを待たせる
+  const env = { globalThis: { RPDX: R }, document, localStorage, FileReader, location: { search, protocol: "file:" }, performance: { now: () => wall }, CSS: { escape: String }, console: { ...console, warn() {} },
+    window: Object.assign(win, { devicePixelRatio: 1, innerWidth: phone ? 390 : 1280, matchMedia: () => ({ matches: false }), addEventListener() {} }), MutationObserver: class { observe() {} },
+    setTimeout: (f) => timers.push(f), clearTimeout: () => {}, requestAnimationFrame: (f) => { b.next = f; } };
+  const at = src.lastIndexOf("})();");
+  assert.ok(at > 0 && at > src.length - 10, "ui.mjs の終わりの形");
+  new Function(...Object.keys(env), src.slice(0, at) + PROBE)(...Object.values(env));
+  const p = env.globalThis.probe, App = R.app;
+  return Object.assign(b, { $, App, p, renderer, document,
+    all: (s) => dom.root.querySelectorAll(s),
+    text: (s) => $(s).textContent,
+    shown: (s) => $(s).seen,
+    // 出ている知らせを読んで、消す
+    toasts: () => { const list = $("#toasts").children.map((x) => x.textContent); b.kinds = $("#toasts").children.map((x) => x.children[0].className.replace("tdot k-", "")); while (timers.length) timers.shift()(); return list; },
+    press: (s) => { const el = typeof s === "string" ? $(s) : s; assert.ok(el, `押す物がある: ${s}`); assert.ok(el.seen && !el.disabled, `見えていて押せる: ${typeof s === "string" ? s : el.id || el.textContent}`); el.focus(); el.click(); return b.log(); },
+    // 1 コマ進めて描く。止まったら、その文を返す（画面では、赤い帯に出る物）
+    step: () => { const n = b.frames; try { b.next(wall += 200); } catch (e) { return e.message; } return b.frames === n + 1 ? "描けた" : "描いていない"; },
+    log: () => $("#liveLog").textContent,
+    chip: (label, x) => { const c = b.all("#scenarioChips .chip").find((e) => e.textContent.startsWith(label)); assert.ok(c, `札「${label}」`); b.press(x ? c.children[0] : c); },
+    list: (id) => { const s = $("#matchSel"); s.focus(); s.value = id; s.onchange(); },
+    file: (text, id = "#bundleFile") => $(id).onchange({ target: { files: [{ text, name: "x.json" }], value: "" } }),
+    // ライブ
+    wait: (sec) => { wall += sec * 1000; p.liveTick(); },
+    now: () => L.tAt(p.liveState.session, wall),
+    to: (t) => b.wait(t - b.now()),
+    event: (i, label) => { b.press($("#liveTeams").children[i]); return b.press(b.all("#liveEvents button").find((x) => x.textContent === label)); },
+    goal: (i = 0) => b.event(i, "⚽ 得点"),
+    saved: () => store.get(LIVE_LS),
+  });
+};
+// 値を足して比べる
+const col = () => { const bad = []; const j = (x) => JSON.stringify(x) ?? "undefined"; return { bad, eq: (got, want, what) => { if (j(got) !== j(want)) bad.push(`${what}: ${j(got).slice(0, 300)} ≠ ${j(want).slice(0, 300)}`); }, ok: (v, what) => { if (!v) bad.push(what); } }; };
+
+const BRA = "wc2026-r32-bra-jpn", ARG = "wc2026-r16-arg-egy", FIN = "wc2026-final-esp-arg";
+
+/* ------------------------------ 確かめ（ui.mjs の文を受け取り、合わない所の一覧を返す） ------------------------------ */
+const PINS = JSON.parse(readFileSync(join(here, "uimodes.pins.json"), "utf8"));
+const STAY = "⚠ 試合は替えていません。ライブの記録を、端末に保存できていないためです。替えるなら、先に「✕ 終了」を押してください（保存できていない記録は消えます）";
+const WARN = "⚠ 端末に保存できていません。閉じると、保存できていない記録は消えます";
+const ENDED = "ライブを終了しました", KEPT = "。記録は端末に在り、「🔴 ライブ」→「続きから」で戻れます", HELD = "。保存されていたデータは、端末に残っています。ライブを開くと選べます", MISSED = "（いま入れた記録は、残っていません）";
+const LOST = "（端末に保存できなかった記録は、残っていません）", RESUME = "（記録は「続きから」で戻せます）";
+const NO_EDIT = "ライブ中は編集できません。「✕ 終了」で閉じると使えます";
+const names = (m) => m.teamOrder.map((k) => m.teams[k].name).join(" × ");
+const customCfg = (home = {}, away = {}) => { const c = G.template(); Object.assign(c.home, home); Object.assign(c.away, away); return c; };
+// 自作の試合を、「この試合を読み込む」から開く
+const custom = (b, cfg) => { b.$("#customJson").value = JSON.stringify(cfg); b.press("#btnCustom"); b.press("#customLoad"); b.toasts(); return b; };
+const recorded = (src, o = {}) => boot(src, { ...o, search: `?play=0&match=${o.id ?? BRA}` });
+// 分析の途中: 25 分・仮定 2 つ（1 つ目は、布陣を変えた物。どちらを選ぶかは pick）・名簿の札と目線と画角は、始めと違う値
+const studied = (b, pick = "甲") => {
+  const m = b.App.match, [a] = m.teamOrder;
+  b.App.t = 1500;
+  for (const label of ["甲", "乙"]) {
+    const sc = S.fromActual(m, label);
+    if (label === "甲") { const r = S.withFormation(m, sc, a, 0, "532"); assert.ok(r.validation.ok); r.scenario.label = "甲"; b.App.scenario = null; b.p.refreshScenario(r.scenario); }
+    else { b.App.scenario = null; b.p.refreshScenario(sc); }
+  }
+  b.press(b.all("#rosterTabs button")[0]); b.press(b.all("#zoneViewBtns button")[1]); b.press('#viewbar [data-cam="goal"]');
+  b.chip(pick); b.toasts();
+  return b;
+};
+// 画面と値の、いまの様子
+const look = (b) => ({ id: b.App.match.meta.id, t: b.App.t, label: b.App.scenario && b.App.scenario.label, list: b.App.scenarios.map((x) => x.label), tab: b.App.rosterTab, zone: b.App.zoneView, cam: b.App.camPreset,
+  chips: b.$("#scenarioChips").outer, tabs: b.$("#rosterTabs").outer, plist: b.$("#plist").outer, zones: b.$("#zoneViewBtns").outer, phases: b.$("#fmPhases").outer, subs: b.$("#subList").outer, sel: b.$("#matchSel").value,
+  cams: b.all("#viewbar .cam").filter((x) => x.classList.contains("on")).map((x) => x.dataset.cam), outcome: b.$("#outcomePanel").style.display });
+const same = (K, got, want, what) => { for (const k of Object.keys(want)) K.eq(got[k], want[k], `${what}・${k}`); };
+const gone = (K, b, what) => {
+  K.eq([b.p.liveState.session, b.shown("#liveBar"), b.document.body.classList.contains("live-on"), b.$("#btnEdit").getAttribute("aria-disabled")], [null, false, false, null], `${what}: ライブが残っていない`);
+};
+const CHECKS = {
+  // 1・2 ライブを開いて、得点を 1 つ入れて閉じる
+  back(src) {
+    const K = col();
+    for (const [what, open, pick] of [["収録", (x) => recorded(x), "甲"], ["収録・実試合", (x) => recorded(x), "実試合"], ["自作", (x) => custom(boot(x), customCfg({ name: "赤組", code: "RED" }, { name: "白組", code: "WHT" })), "乙"]]) {
+      const b = studied(open(src), pick), m = b.App.match, sc = b.App.scenario, list = b.App.scenarios, before = look(b);
+      b.press("#btnLive");
+      K.ok(b.App.match !== m && b.App.match.meta.live, `${what}: ライブの試合になる`);
+      b.press("#liveStart"); b.wait(60); b.goal(); b.wait(30);
+      b.press(b.all("#rosterTabs button")[1]); b.press(b.all("#zoneViewBtns button")[2]); b.press('#viewbar [data-cam="fly"]');   // ライブの間に、どれも替える
+      if (what === "収録") { b.press("#livePk"); b.press('#pkKind [data-pkkind="match"]'); b.press("#livePk"); b.press("#livePk"); K.eq(b.cams.at(-1), "pk", "試合中の PK の画角"); }
+      if (sc) delete sc.outcome;   // 結果の計算が終わる前に開いた形
+      b.press("#liveExit");
+      if (sc) K.ok(sc.outcome && !b.text("#outcomeBody").includes("再計算中"), `${what}: 戻った仮定の結果を、計算し直す`);
+      K.ok(b.App.match === m && b.App.scenario === sc && b.App.scenarios === list, `${what}: 試合と仮定は、同じ物体に戻る`);
+      same(K, look(b), before, what);
+      gone(K, b, what);
+      K.eq([b.cams.at(-1), b.App.playing, b.text("#btnPlay")], ["goal", false, "▶ 再生"], `${what}: 最後に頼んだ画角・止まっている`);
+      K.eq(b.toasts(), [`${ENDED}。${names(m)} の 25:00 に戻りました${RESUME}`], `${what}: 知らせ`);
+    }
+    return K.bad;
+  },
+  // 3 編集の途中から
+  edit(src) {
+    const K = col(), b = studied(recorded(src));
+    b.press("#btnEdit");
+    const p0 = b.App.editFrame.players.find((x) => x.onPitch); b.App.editSel = p0;
+    const x0 = p0.x; b.p.nudgeSel(0.5, 0); const frame = b.App.editFrame, xy = [p0.x, p0.y];
+    b.press("#btnLive");
+    K.eq([b.App.editFrame, b.renderer.editMode, b.shown("#editBar"), b.document.body.classList.contains("live-on"), b.document.body.classList.contains("edit-on")], [null, false, false, true, false], "ライブの間は、編集が閉じている");
+    K.eq(b.step(), "描けた", "編集の途中でライブを開いたあとの 1 コマ");
+    K.ok(b.log().endsWith("。編集の続きには、「✕ 終了」で閉じると戻ります（別の試合へ替えると、戻りません）"), `開いたときの案内: ${b.log()}`);
+    b.press("#liveExit");
+    K.ok(b.App.editFrame === frame && b.renderer.editMode && b.shown("#editBar"), "編集の続きに戻る");
+    K.eq([b.document.body.classList.contains("live-on"), b.document.body.classList.contains("edit-on"), b.$("#btnEdit").classList.contains("on"), b.App.t, b.cams.at(-1)], [false, true, true, 1500, "tactical"], "印・時刻・俯瞰");
+    K.eq(b.step(), "描けた", "編集の続きに戻ったあとの 1 コマ");
+    const p1 = b.App.editFrame?.players.find((x) => x.team === p0.team && x.no === p0.no);
+    K.eq([p1?.x, p1?.y, b.$("#editUndo").disabled], [...xy, false], "動かした位置と、「元に戻す」");
+    if (!b.$("#editUndo").disabled) b.press("#editUndo");
+    K.eq(b.App.editFrame?.players.find((x) => x.team === p0.team && x.no === p0.no)?.x, x0, "「元に戻す」で、動かす前へ");
+    b.press("#btnEdit");
+    K.eq([b.App.editFrame, b.document.body.classList.contains("edit-on")], [null, false], "もう 1 度押すと終わる");
+    return K.bad;
+  },
+  // 4 編集を開いたまま、試合を替える
+  editSwitch(src) {
+    const K = col();
+    const off = (b, what) => { K.eq([b.App.editFrame, b.App.editSel, b.App.editHist, b.renderer.editMode, b.shown("#editBar"), b.$("#btnEdit").classList.contains("on")], [null, null, null, false, false, false], what); b.p.lastInspect = 0; K.eq(b.step(), "描けた", `${what}へ替えたあとの 1 コマ`); };
+    let b = recorded(src); b.App.t = 1500; b.press("#btnEdit"); b.list(ARG); off(b, "チームの違う試合");
+    b = boot(src); b.App.t = 1500; b.press("#btnEdit"); custom(b, customCfg({ name: "赤組" })); off(b, "同じ記号のチームの試合");
+    return K.bad;
+  },
+  // 5 ライブ中に、別の試合へ替える（一覧・既定に戻る・取り込み）
+  leave(src) {
+    const K = col();
+    const bundle = SCN.serializeBundle(MATCHES[ARG], S.fromActual(MATCHES[ARG], "丙"), null);
+    const WAYS = {
+      一覧: { go: (b) => b.list(ARG), to: ARG, said: (b) => b.log(), more: "試合を切替" },
+      既定に戻る: { go: (b) => { b.press("#btnCustom"); b.press("#customBack"); }, to: G.templateMatch().meta.id, said: (b) => b.text("#customErr"), more: "既定のテンプレ" },
+      取り込み: { go: (b) => b.file(bundle), to: ARG, said: (b) => b.text("#bundleMsg"), more: "シナリオを取り込みました" },
+    };
+    const live = (o) => { const b = recorded(src, o); b.press("#btnLive"); b.toasts(); return b; };
+    const old = (() => { const b = live({}); b.press("#liveStart"); b.goal(1); return b.saved(); })();   // 前のライブの保存
+    for (const [way, w] of Object.entries(WAYS)) {
+      const moved = (b, text, what) => { K.eq(b.App.match.meta.id, w.to, `${way}・${what}: 替わる`); gone(K, b, `${way}・${what}`); const t = b.toasts(); K.ok(t.includes(text), `${way}・${what}: 知らせ「${text}」が無い: ${t}`); K.ok(t.some((x) => x.startsWith(w.more)), `${way}・${what}: 替えた知らせ`); return b.kinds[t.indexOf(text)]; };
+      const stays = (b, what) => {
+        const m = b.App.match, s = b.p.liveState.session, saved = b.saved();
+        w.go(b);
+        K.ok(b.App.match === m && b.p.liveState.session === s && b.shown("#liveBar"), `${way}・${what}: 替わらない`);
+        K.eq([w.said(b), b.toasts(), b.saved(), b.$("#matchSel").value], [STAY, [], saved, "__cur__"], `${way}・${what}: 断る文の場所`);
+      };
+      let b = live({ store: new Map([[LIVE_LS, old]]) });
+      w.go(b); moved(b, ENDED, "記録なし"); K.eq(b.saved(), old, `${way}・記録なし: 前の自動保存が変わらない`);
+      // 記録が在る。最後の入力の 5 分あとに替える
+      b = live({}); b.press("#liveStart"); b.wait(600); b.goal(); const id = b.App.match.meta.id; b.wait(300);
+      w.go(b); moved(b, ENDED + KEPT, "書けた");
+      const o = JSON.parse(b.saved() ?? "{}");
+      K.eq([o.match, o.customMatch?.home?.name, o.live?.events?.length], [id, "チームA", 1], `${way}・書けた: 保存の中身は、ライブの試合の物`);
+      const again = boot(src, { store: b.store }); again.press("#btnLive"); again.press("#liveResume");
+      K.ok(again.log().includes("（15:00・停止中）"), `${way}・書けた: 時計が 5 分進んで残る: ${again.log()}`);
+      for (const fail of ["set", "all"]) { b = live({}); b.fail = fail; b.press("#liveStart"); b.goal(); stays(b, `書けない（${fail}）`); }
+      // 途中から書けなくなる
+      b = live({}); b.press("#liveStart"); b.goal(); K.ok(!b.text("#liveState").includes(WARN), "書けている間は出さない");
+      b.fail = "set"; b.goal(1); K.ok(b.text("#liveState").includes(WARN), `${way}: 書けなくなったら、帯にずっと出す: ${b.text("#liveState")}`); stays(b, "途中から");
+      b.fail = ""; w.go(b); moved(b, ENDED + KEPT, "また書けるようになった");
+      // 断った保存が在る
+      b = live({ store: new Map([[LIVE_LS, "{"]]) }); w.go(b); K.eq(moved(b, ENDED + HELD, "断った保存"), "info", `${way}・断った保存: 失った記録は無い`); K.eq(b.saved(), "{", `${way}: 断った保存は変わらない`);
+      // 記録を入れたあとで、「続きから」の保存が読めなかった（扱いを選ぶまで、書かない・替えるのは止めない）
+      b = live({}); b.press("#liveStart"); b.goal(); b.press("#liveStart"); b.store.set(LIVE_LS, "{"); b.press("#liveResume"); K.ok(b.p.holds.live, "断った保存の選択が出る"); w.go(b); K.eq(moved(b, ENDED + MISSED + HELD, "記録のあとの断った保存"), "error", `${way}・記録のあとの断った保存: 長く残す知らせにする`); K.eq(b.saved(), "{", `${way}: 記録のあとの断った保存も変わらない`);
+      // 記録の無いライブは、書けない端末でも替えられる
+      b = live({}); b.fail = "set"; w.go(b); moved(b, ENDED, "記録なし・書けない端末");
+    }
+    // 替えてよいかを聞いたときは書けて、終わりの保存だけが書けなかった
+    { const x = live({}); x.press("#liveStart"); x.goal(); let n = 0; x.store.set = (k, v) => { if (k === LIVE_LS && n++) throw new Error("書けない"); return Map.prototype.set.call(x.store, k, v); };
+      x.list(ARG); const t = x.toasts(), i = t.indexOf(ENDED + LOST); K.eq([n, i >= 0, x.kinds[i]], [2, true, "error"], `終わりの保存だけ書けない: ${t}`); }
+    // 窓に残った「先に ✕ 終了」は、ライブが終わったら消す（読めないファイルの訳は残す）
+    { const x = live({}); x.press("#liveStart"); x.goal(); x.fail = "set"; WAYS.既定に戻る.go(x); WAYS.取り込み.go(x); const said = () => [x.text("#customErr"), x.text("#bundleMsg")];
+      K.eq(said(), [STAY, STAY], "断った訳が、窓の 2 か所に出る"); x.press("#liveExit"); K.eq(said(), ["", ""], "✕ のあとは、断った訳が残らない");
+      x.press("#btnLive"); x.file("{"); const why = x.text("#bundleMsg"); K.ok(why && why !== STAY, `読めないファイルの訳: ${why}`); x.press("#liveExit"); K.eq(said(), ["", why], "ほかの断る訳は残す"); }
+    // 端末から戻すときに替えられなくても、「破棄して続ける」の箱を出さない
+    const b = live({ store: new Map([[SCEN_LS, bundle]]) }); b.press("#liveStart"); b.fail = "set"; b.goal(); b.press("#btnCustom"); b.press("#bundleRestore");
+    K.eq([b.text("#bundleMsg"), b.shown("#bundleHold"), b.p.holds.scenario], [STAY, false, null], "端末から戻す");
+    return K.bad;
+  },
+  // 5・11 の続き 断る訳は、見える所まで送る（帯や窓の外に在ると、何も起きなかったように見える）。ほかの知らせでは送らない
+  sent(src) {
+    const K = col(), one = (id, text) => [[id, { block: "nearest" }, text, "__cur__"]];
+    const bundle = SCN.serializeBundle(MATCHES[ARG], S.fromActual(MATCHES[ARG], "丙"), null);
+    const WAYS = {
+      一覧: [(b) => b.list(ARG), "liveLog"], 既定に戻る: [(b) => { b.press("#btnCustom"); b.press("#customBack"); }, "customErr"],
+      取り込み: [(b) => { b.press("#btnCustom"); b.file(bundle); }, "bundleMsg"], 端末から復元: [(b) => { b.press("#btnCustom"); b.press("#bundleRestore"); }, "bundleMsg"],
+    };
+    for (const [way, [go, id]] of Object.entries(WAYS)) for (const fail of ["set", ""]) {
+      const b = recorded(src, { store: new Map([[SCEN_LS, bundle]]) }); b.press("#btnLive"); b.fail = fail; b.press("#liveStart"); b.goal(); b.goal(1); b.press("#liveUndo");
+      K.eq(b.dom.sent, [], `${way}: 得点と取り消しでは送らない`);
+      go(b); K.eq(b.dom.sent, fail ? one(id, STAY) : [], `${way}・${fail ? "断る" : "断らない"}`);
+    }
+    const b = recorded(src); b.press("#btnLive"); b.press("#btnEdit"); K.eq(b.dom.sent, one("liveLog", NO_EDIT), "ライブ中の編集");
+    b.press("#liveExit"); b.press("#btnEdit"); b.press("#btnEdit"); b.press("#btnCustom"); b.file("{"); K.eq(b.dom.sent.length, 1, "ふつうの編集と、読めないファイルでは送らない");
+    return K.bad;
+  },
+  // 5 の続き ✕ の知らせと、⚠
+  exit(src) {
+    const K = col(), at = ENDED + `。${names(MATCHES[BRA])} の 25:00 に戻りました`;
+    const run = (o, act, want, what) => { const b = recorded(src, o); b.App.t = 1500; b.press("#btnLive"); b.toasts(); act(b); b.press("#liveExit"); K.eq(b.toasts(), [want], what); K.eq(b.kinds, [want.includes("残っていません") ? "error" : "info"], `${what}: 失ったときだけ、長く残す知らせにする`); gone(K, b, what); return b; };
+    run({}, () => {}, at, "記録なし");
+    run({}, (b) => { b.press("#liveStart"); b.goal(); }, at + RESUME, "書けた");
+    run({}, (b) => { b.fail = "set"; b.press("#liveStart"); b.goal(); }, at + LOST, "書けない");
+    K.eq(run({ store: new Map([[LIVE_LS, "{"]]) }, () => {}, at + HELD, "断った保存").saved(), "{", "断った保存は変わらない");
+    K.eq(run({}, (b) => { b.press("#liveStart"); b.goal(); b.press("#liveStart"); b.store.set(LIVE_LS, "{"); b.press("#liveResume"); K.ok(b.p.holds.live, "断った保存の選択が出る"); }, at + MISSED + HELD, "記録のあとの断った保存").saved(), "{", "記録のあとの断った保存も変わらない");
+    const old = run({}, (b) => { b.press("#liveStart"); b.goal(); }, at + RESUME, "前のライブ").saved();
+    K.eq(run({ store: new Map([[LIVE_LS, old]]) }, (b) => K.ok(b.log().includes("入力か開始をすると、前回の記録は上書きされます"), "開いたときの案内"), at, "開いただけ").saved(), old, "開いただけなら、前の保存が変わらない");
+    // 得点を入れて取り消すと、端末の得点も 0
+    const u = run({}, (b) => { b.goal(); b.press("#liveUndo"); }, at, "取り消した"); K.eq(JSON.parse(u.saved()).live.events ?? [], [], "取り消した得点が、端末に残らない");
+    // 開始の前に変えたアディショナルタイムも残る（空でも、ふだんの保存は書く）
+    const a = recorded(src); a.press("#btnLive"); a.press("#liveAt"); a.press(a.all('#liveSubPick [aria-label="後半のアディショナルタイムを増やす"]')[0]);
+    K.eq(JSON.parse(a.saved() ?? "{}").live?.cfg?.added2, 6, "開始の前の変更も書く");
+    // 延長の記録が在って後半の終わりに合わせた形でも、⚠ が残る。書けたら消える
+    const x = recorded(src); x.press("#btnLive"); x.p.liveState.session = L.withExtra(x.p.liveState.session, true); x.p.liveRebuild();
+    const T = x.App.match.time;
+    x.press("#liveStart"); x.to(T.h1.end + 1); x.press("#liveHalf"); x.to(T.h2.end + 1); x.press("#liveHalf"); x.to(T.h3.start + 60); x.goal(); x.press("#liveStart");
+    x.p.liveState.session = L.withClock(x.p.liveState.session, "sync", wall, T.h2.end); x.fail = "set"; x.press(x.$("#liveTeams").children[0]); x.press("#liveSync"); x.p.liveSave(); x.press(x.$("#liveTeams").children[1]);
+    K.eq(x.text("#liveState"), `停止中（延長の記録があるので、延長はやめられません） ${WARN}`, "延長の記録が在る形");
+    x.fail = ""; x.p.liveSave(); K.eq(x.text("#liveState"), "停止中（延長の記録があるので、延長はやめられません）", "書けたら消える");
+    return K.bad;
+  },
+  // 5 の続き 作り直しが途中で止まった記録は、書かない
+  broken(src) {
+    const K = col();
+    const stuck = () => { const b = recorded(src); b.press("#btnLive"); b.press("#liveStart"); b.goal(); b.toasts(); b.breakBuild = 1; assert.throws(() => b.goal(1), /作り直しが止まった/); return b; };
+    let b = stuck(), kept = b.saved();
+    const still = (what) => K.eq(b.saved(), kept, `${what}: 端末の保存が変わらない`);
+    b.press("#liveStart"); still("一時停止"); K.ok(b.text("#liveState").includes(WARN), "書けていないと出す");
+    b.press("#liveSync"); b.press(b.all("#liveSubPick button").find((x) => x.textContent === "+5分")); still("時計合わせ");
+    b.press("#livePk"); b.press("#pkOrderAdd"); still("順番"); b.press("#pkGrid .cell"); b.press("#pkOk"); still("PK 戦の記録"); b.press("#livePk");
+    const m = b.App.match; b.list(ARG); K.ok(b.App.match === m && b.log() === STAY, "別の試合へは替えない"); still("試合の切り替え");
+    b.press("#liveExit"); still("✕"); K.eq(b.App.match.meta.id, BRA, "✕ で開く前に戻る"); b.toasts();
+    b.list(ARG); K.eq([b.App.match.meta.id, b.toasts().length], [ARG, 1], "閉じたあとは、ふつうに替えられる");
+    b = stuck(); kept = b.saved(); b.wait(5); b.press("#liveUndo"); K.ok(b.saved() !== kept && !b.text("#liveState").includes(WARN), "作り直せたら、また書ける");
+    return K.bad;
+  },
+  // 6 ライブ中に、開く前の試合を選ぶ
+  backByList(src) {
+    const K = col();
+    for (const [what, open, go] of [["一覧", () => recorded(src), (b) => b.list(BRA)], ["既定に戻る", () => boot(src), (b) => { b.press("#btnCustom"); b.press("#customBack"); }], ["一覧のひな形", () => boot(src), (b) => b.list("__tpl__")]]) {
+      const b = studied(open()), m = b.App.match, before = look(b);
+      b.press("#btnLive"); b.press("#liveStart"); b.goal(); b.toasts();
+      b.fail = "set"; go(b); K.ok(b.App.match !== m && b.p.liveState.session, `${what}: 書けない端末では替えない`); b.fail = ""; b.toasts();
+      go(b);
+      K.ok(b.App.match === m, `${what}: 開く前の試合`); same(K, look(b), before, what); gone(K, b, what);
+      K.eq(b.toasts(), [`${ENDED}。${names(m)} の 25:00 に戻りました${RESUME}`], `${what}: 知らせは 1 つ`);
+    }
+    return K.bad;
+  },
+  // 7 ライブのまま、名簿の差し替え・続きから・延長
+  stay(src) {
+    const K = col(), b = studied(recorded(src)), m = b.App.match;
+    b.press("#btnLive"); b.press("#liveStart"); b.goal();
+    const back = b.p.liveState.back;
+    const on = (what) => K.ok(b.p.liveState.session && b.p.liveState.back === back && back && back.match === m && b.shown("#liveBar") && !b.shown("#liveSubPick") && !b.$("#liveSubPick").hasChildNodes(), `${what}: ライブのまま・控えも同じ・小さい欄は閉じる`);
+    b.press("#liveSync"); custom(b, customCfg({ name: "赤組", code: "RED" })); on("名簿の差し替え"); K.eq(b.App.match.teams.RED?.name, "赤組", "名簿が替わる");
+    b.press("#liveSync"); b.press("#liveStart"); b.press("#liveResume"); on("続きから");
+    b.p.liveState.session = L.withExtra(b.p.liveState.session, true); b.p.liveRebuild(); on("延長");
+    b.press("#livePk"); b.press("#pkGrid .cell"); b.press("#pkOk");
+    K.eq([b.p.pkState.mode, b.document.body.classList.contains("pk-mode"), b.p.liveState.session.pk.length], [true, true, 1], "PK の全画面で記録しても、全画面のまま");
+    b.press("#liveExit"); K.ok(b.App.match === m && b.App.t === 1500, "閉じると、始めの試合");
+    // 開始の前に名前を付けても、開いていた小さい欄を残さない
+    const c = recorded(src); c.press("#btnLive"); c.press("#liveSync"); c.$("#liveHomeName").value = "青組"; c.press("#liveNameApply"); K.ok(!c.$("#liveSubPick").hasChildNodes(), "名前を付けたあとの小さい欄");
+    return K.bad;
+  },
+  // 8 小さい欄と、同点の案内
+  rest(src) {
+    const K = col(), b = recorded(src);
+    b.press("#btnLive"); b.press("#liveStart"); b.event(0, "🔁 交代");
+    const out = b.all("#liveSubPick button")[0]; out.click(); const inn = b.all("#liveSubPick .live-nums")[1].children[0];
+    b.press("#liveExit"); b.toasts();
+    const st = b.p.liveState;
+    K.eq([st.session, st.team, st.endChoice, st.back, b.$("#liveTeams").dataset.built, b.$("#liveSubPick").hasChildNodes(), b.$("#liveEnd").hasChildNodes()], [null, null, null, null, "", false, false], "✕ の直後");
+    const saved = b.saved(); b.press("#btnLive");
+    K.eq([b.shown("#liveSubPick"), b.all("#liveSubPick button").length, b.saved() === saved], [false, 0, true], "開き直したとき");
+    K.ok(!b.dom.root.contains(inn), "前のライブの交代のボタンが無い");
+    // 0-0 で終わりに合わせる → 案内が出たまま ✕ → 開き直して、もう 1 度
+    const tie = () => { b.press("#btnLive"); b.press("#liveStart"); const T = b.App.match.time; b.to(T.h1.end + 1); b.press("#liveHalf"); b.to(T.h2.end + 1); b.press(b.$("#liveTeams").children[0]); return [b.shown("#liveEnd"), b.all("#liveEnd button").length]; };
+    b.press("#liveExit"); b.store.clear();
+    K.eq(tie(), [true, 3], "同点の案内"); b.press("#liveExit"); K.eq(b.all("#liveEnd button").length, 0, "✕ のあとの案内");
+    K.eq(tie(), [true, 3], "もう 1 度の同点の案内");
+    b.press(b.all("#liveEnd button")[2]); K.eq([st.endChoice, b.shown("#liveEnd")], ["no", false], "「このまま終了」"); b.press("#liveExit"); K.eq(st.endChoice, null, "選んだことが残らない");
+    K.eq(tie(), [true, 3], "断った次のライブの案内");
+    return K.bad;
+  },
+  // 9 PK の全画面のまま
+  pk(src) {
+    const K = col();
+    for (const [what, go] of [["✕", (b) => b.press("#liveExit")], ["一覧", (b) => b.list(ARG)]]) {
+      const b = studied(recorded(src)); b.press("#btnLive"); b.press("#livePk"); K.ok(b.p.pkState.mode, "全画面になる");
+      go(b);
+      K.eq([b.document.body.classList.contains("pk-mode"), b.p.pkState.open, b.p.pkState.mode, b.shown("#pkPanel"), ["#dockL", "#dockR", "#timelineWrap", "#viewbar", "#inspector", "#editBar"].some((s) => b.$(s).inert)], [false, false, false, false, false], what);
+      K.eq(b.cams.at(-1), "goal", `${what}: 画角が戻る`); gone(K, b, what);
+    }
+    const b = recorded(src); b.press('#viewbar [data-cam="fly"]'); b.press("#btnLive"); b.p.pkState.kind = "match"; b.press("#livePk"); b.list(ARG); K.eq(b.cams.at(-1), "fly", "試合中の PK から一覧: 画角が戻る");
+    const c = recorded(src); c.press('#viewbar [data-cam="fly"]'); c.press("#btnLive"); c.p.pkState.kind = "match"; c.press("#livePk"); K.eq(c.cams.at(-1), "pk", "試合中の PK の画角");
+    c.press("#livePk"); K.eq([c.cams.at(-1), c.App.camPreset], ["fly", "fly"], "「⚽ PK」で閉じる: 選んである画角に戻る"); c.list(ARG); K.eq([c.cams.at(-1), c.App.camPreset], ["fly", "fly"], "先に閉じてから一覧: 画角が残らない");
+    // PK の記録のファイルを読み終わる前に閉じる: 閉じたライブが、中身の欠けた形で戻らない
+    const kick = (x) => { x.press("#btnLive"); x.press("#liveStart"); x.goal(); x.press("#livePk"); return x; };
+    const a = kick(recorded(src)); a.press("#pkGrid .cell"); a.press("#pkOk"); const file = SCN.serializeShootout(a.p.liveState.session, L.matchOf(a.p.liveState.session));
+    const d = kick(recorded(src)); d.reads = []; d.file(file, "#pkFile"); K.eq([d.reads.length, d.p.liveState.session.pk?.length ?? 0], [1, 0], "まだ読み終わっていない"); d.reads.shift()(); K.eq(d.p.liveState.session.pk?.length, 1, "閉じていなければ、読み込める");
+    const e = kick(recorded(src)); e.reads = []; e.file(file, "#pkFile"); e.press("#liveExit"); e.toasts(); const saved = e.saved(); let err = null; try { e.reads.shift()(); } catch (x) { err = x.message; }
+    K.eq([err, e.p.liveState.session, e.saved() === saved, e.toasts()], [null, null, true, []], "読み終わる前に ✕"); gone(K, e, "読み終わる前に ✕"); e.press("#btnEdit"); K.ok(e.App.editFrame, "読み終わる前に ✕: 編集が開く");
+    return K.bad;
+  },
+  // 10 得点の見直しの途中・助言・名簿の ✎
+  replay(src) {
+    const K = col();
+    const start = (b) => { b.App.playing = true; b.App.t = 1495; b.App.speed = 1.2; b.App.replay = { endT: 1502.6, restoreT: 1500, restoreSpeed: 12, restoreCam: "goal" }; b.App.camPreset = "goal"; b.$("#replayBadge").style.display = ""; };
+    let b = recorded(src); start(b); b.press("#btnLive");
+    K.eq([b.App.replay, b.p.liveState.back?.t, b.App.speed, b.App.playing, b.text("#btnPlay"), b.shown("#replayBadge")], [null, 1500, 12, false, "▶ 再生", false], "ライブを開く");
+    b.press("#liveExit"); K.eq([b.App.t, b.App.speed, b.cams.at(-1)], [1500, 12, "goal"], "閉じる");
+    b = recorded(src); start(b); b.list(ARG); K.eq([b.App.replay, b.App.t, b.App.speed], [null, 0, 12], "試合を替える");
+    b.App.playing = false; b.next(wall += 200); K.eq(b.App.t, 0, "あとで時刻が跳ばない");
+    for (const [what, go] of [["ライブを開く", (x) => x.press("#btnLive")], ["試合を替える", (x) => x.list(BRA)]]) {
+      b = boot(src); b.press("#plist .redit"); K.ok(b.$("#redNum"), "✎ の行");
+      const box = b.document.createElement("button"); b.$("#suggestions").append(box); b.$("#subErrors").textContent = "⚠ 前の試合の理由";
+      go(b); K.eq([b.$("#suggestions").hasChildNodes(), b.text("#subErrors"), b.p.rosterEdit, !!b.$("#redNum")], [false, "", null, false], `${what}: 助言・理由・✎ の行`);
+    }
+    return K.bad;
+  },
+  // 11 編集の守り
+  guard(src) {
+    const K = col();
+    const shut = (b, what) => K.eq([b.App.editFrame, b.shown("#editBar"), b.renderer.editMode, b.log()], [null, false, false, NO_EDIT], what);
+    let b = recorded(src); b.press("#btnLive"); K.eq([b.$("#btnEdit").getAttribute("aria-disabled"), b.$("#btnEdit").disabled], ["true", false], "押せるが、使えない印"); b.press("#btnEdit"); shut(b, "ボタン");
+    b.press("#liveExit"); b.toasts(); b.press("#btnEdit"); K.ok(b.App.editFrame, "閉じたあとは編集できる");
+    b = boot(src, { search: `?play=0&live=1&edit=1&match=${BRA}` }); b.toasts(); shut(b, "?edit=1");
+    const doc = (o = {}) => { const m = MATCHES[BRA]; return JSON.stringify({ ...JSON.parse(SCN.serializeBundle(m, S.fromActual(m, "丙"), E.editFrameAt(m, E.actualScenario(m), 1500))), ...o }); };
+    // 試合を名指ししない取り込み（ライブの試合のまま）
+    b = boot(src); b.press("#btnLive"); { const m = b.App.match, o = JSON.parse(SCN.serializeBundle(m, S.fromActual(m, "丁"), E.editFrameAt(m, E.actualScenario(m), 1500))); delete o.match; delete o.customMatch; b.file(JSON.stringify(o)); }
+    K.eq([b.App.scenario?.label, !!b.p.liveState.session], ["丁", true], "ライブのまま取り込む"); shut(b, "取り込み");
+    // ライブでなければ、開いて、終われる
+    const open = (x, what) => { K.eq([x.App.editFrame?.t, x.App.t, x.renderer.editMode, x.shown("#editBar"), x.$("#btnEdit").classList.contains("on"), x.App.playing, x.cams.at(-1)], [1500, 1500, true, true, true, false, "tactical"], what); if (x.renderer.editMode) x.press("#btnEdit"); K.eq([x.App.editFrame, x.shown("#editBar")], [null, false], `${what}: 終わる`); };
+    b = recorded(src); b.file(doc()); open(b, "取り込みの編集フレーム");
+    b = boot(src, { search: `?data=${encodeURIComponent(doc())}` }); b.toasts(); open(b, "共有リンクの編集フレーム");
+    b = boot(src, { search: `?match=${BRA}` }); b.toasts(); K.eq([b.App.playing, b.text("#btnPlay")], [true, "❚❚ 停止"], "ふつうの起動は、再生が始まる");
+    return K.bad;
+  },
+  // 12 ?live=1
+  url(src) {
+    const K = col(), b = boot(src, { search: `?live=1&match=${FIN}` }); b.toasts();
+    K.eq([!!b.p.liveState.session, b.App.playing, b.text("#btnPlay")], [true, false, "▶ 再生"], "起動の再生が始まらない");
+    b.press("#liveExit"); K.eq([b.App.match.meta.id, b.toasts()], [FIN, [`${ENDED}。${names(MATCHES[FIN])} の 00:00 に戻りました`]], "閉じると、開いていた試合");
+    return K.bad;
+  },
+};
+// 選手の編集の欄（#266）
+const MOVED = "仮定か試合が替わったので、入れずに閉じました";
+const openEdit = (b, team, no) => { b.p.selectPlayer(team, no); b.press("#inspEditBtn"); return b; };
+const type = (b, sel, v) => { const el = b.$(sel); el.value = v; if (el.oninput) el.oninput(); };
+const shutForm = (b) => !b.shown("#inspEditForm") && !b.$("#inspEditForm").hasChildNodes();
+const over = (b, team, no) => b.App.scenario?.attrOverrides?.[team]?.[no] ?? null;
+const bare = (sc) => { const o = JSON.parse(JSON.stringify(sc)); delete o.outcome; delete o.id; return o; };   // id は作った順の番号
+// ふつうの使い方（開いて適用・リセット・退場）で、できる仮定。直す前の版で作った控え（uimodes.pins.json）と比べる
+const usual = (src) => {
+  const out = {}, b = recorded(src); b.App.t = 1500;
+  openEdit(b, "BRA", 7); type(b, '#inspEditForm [data-attr="sta"]', "45"); type(b, "#edName", "甲野"); b.press("#edApply"); out["適用"] = bare(b.App.scenario);
+  openEdit(b, "JPN", 15); type(b, '#inspEditForm [data-attr="pac"]', "88"); b.press("#edApply"); out["続けて、別の選手に適用"] = bare(b.App.scenario);
+  openEdit(b, "BRA", 7); b.press("#edReset"); out["リセット"] = bare(b.App.scenario);
+  openEdit(b, "JPN", 15); b.press("#edDismiss"); out["退場（自動）"] = bare(b.App.scenario);
+  const c = recorded(src); c.App.t = 1500; openEdit(c, "BRA", 7); c.$("#edDismissShape").value = "10_432"; c.press("#edDismiss"); out["退場（形を選ぶ）"] = bare(c.App.scenario);
+  return { out, said: [...b.toasts(), ...c.toasts()] };
+};
+Object.assign(CHECKS, {
+  // 13 欄を開いたまま、選手・試合・仮定・名簿を替える
+  form(src) {
+    const K = col();
+    const fresh = (id = BRA, team = "BRA", no = 7) => { const b = studied(recorded(src, { id })); openEdit(b, team, no); K.ok(b.shown("#inspEditForm"), "開く"); return b; };
+    const note = (b, name) => K.eq(b.toasts().filter((x) => x.includes("適用せずに")), name ? [`${name} の編集は、適用せずに閉じました`] : [], "書きかけの知らせ");
+    let b = fresh(); const name = b.$("#edName").value;
+    b.p.selectPlayer("BRA", 7); K.ok(b.shown("#inspEditForm"), "同じ選手を押し直しても、閉じない");
+    b.p.selectPlayer("BRA", 10); K.ok(shutForm(b), "別の選手を押すと閉じる"); note(b, null);
+    openEdit(b, "BRA", 10); type(b, '#inspEditForm [data-attr="pac"]', "33"); b.press("#edApply");
+    K.eq([over(b, "BRA", 7), over(b, "BRA", 10)?.pac], [null, 33], "開き直して適用すると、その選手だけに入る"); note(b, null);
+    b = fresh(); type(b, '#inspEditForm [data-attr="pac"]', "33"); b.p.selectPlayer("BRA", 10); K.ok(shutForm(b), "書きかけでも閉じる"); note(b, name);
+    b = fresh(); const v0 = b.$('#inspEditForm [data-attr="pac"]').value; type(b, '#inspEditForm [data-attr="pac"]', "33"); type(b, '#inspEditForm [data-attr="pac"]', v0); b.p.selectPlayer("BRA", 10); note(b, null);
+    for (const [what, to, id, team, no] of [["同じチームの居る試合", FIN, ARG, "ARG", 10], ["居ない試合", ARG, BRA, "BRA", 7]]) { b = fresh(id, team, no); type(b, '#inspEditForm [data-attr="pac"]', "33"); const n = b.$("#edName").value; b.list(to); K.ok(shutForm(b), `${what}へ替えると閉じる`); note(b, n); }
+    // 仮定の札の 4 か所
+    for (const [what, go] of [["別の仮定の札", (x) => x.chip("乙")], ["札「実試合」", (x) => x.chip("実試合")], ["札の ✕", (x) => x.chip("甲", true)], ["実試合に戻す", (x) => x.press("#btnReset")]]) { b = fresh(); type(b, "#edName", "書きかけ"); go(b); K.ok(shutForm(b), `${what}で閉じる`); note(b, name); }
+    // ほかの直しで仮定が置き換わる
+    b = fresh(); b.press("#fmApply"); K.ok(shutForm(b), "布陣を変えると閉じる"); note(b, null);
+    // ×・もう 1 度「選手を編集」
+    b = fresh(); type(b, "#edName", "書きかけ"); b.press("#inspClose"); K.ok(shutForm(b) && b.App.selected === null && !b.shown("#inspector"), "×"); note(b, null);
+    b = fresh(); type(b, "#edName", "書きかけ"); b.press("#inspEditBtn"); K.ok(shutForm(b), "もう 1 度「選手を編集」"); note(b, name);
+    // リセット: 書きかけを捨てる操作なので、「適用せずに」とは出さない。仮定が無くても閉じる
+    for (const [what, make] of [["仮定", fresh], ["実試合", () => openEdit(recorded(src), "BRA", 7)]]) { b = make(); type(b, "#edName", "書きかけ"); b.press("#edReset"); K.ok(shutForm(b), `${what}のリセットで閉じる`); note(b, null); }
+    // 名簿の ✎ で名前を変える
+    b = boot(src); const a = b.App.match.teamOrder[0]; b.press(b.all("#rosterTabs button")[0]); openEdit(b, a, 9); b.press(b.$('#plist [data-no="9"] .redit')); b.$("#redName").value = "新しい名"; b.press("#redSave");
+    K.ok(shutForm(b), "名簿の ✎ で閉じる"); K.eq(b.App.match.teams[a].squad.find((q) => q.no === 9).ja, "新しい名", "名簿の名前");
+    openEdit(b, a, 9); b.press("#edApply"); K.eq(b.App.scenario?.nameOverrides?.[a]?.[9] ?? null, null, "古い名前が、上書きで入らない");
+    return K.bad;
+  },
+  // 14 守り: 欄を閉じずに、試合・仮定・選手だけを替えて押す
+  same(src) {
+    const K = col();
+    const CASES = { "試合（同じチームが居る）": [ARG, "ARG", 10, (b) => { b.App.match = MATCHES[FIN]; }], "試合（居ない）": [BRA, "BRA", 7, (b) => { b.App.match = MATCHES[ARG]; }], 仮定: [BRA, "BRA", 7, (b) => { b.App.scenario = b.App.scenarios[1]; }],
+      "仮定（実試合へ）": [BRA, "BRA", 7, (b) => { b.App.scenario = null; }], 選手: [BRA, "BRA", 7, (b) => { b.App.selected = { team: "BRA", no: 10 }; }] };
+    for (const [what, [id, team, no, swap]] of Object.entries(CASES)) for (const btn of ["#edApply", "#edReset", "#edDismiss"]) {
+      const b = studied(recorded(src, { id })); openEdit(b, team, no); type(b, "#edName", "書きかけ"); swap(b);
+      const before = JSON.stringify(b.App.scenarios), n = b.App.scenarios.length, sc = b.App.scenario;
+      b.press(btn);
+      K.ok(JSON.stringify(b.App.scenarios) === before && b.App.scenarios.length === n && b.App.scenario === sc, `${what}・${btn}: 入らない`);
+      K.ok(shutForm(b), `${what}・${btn}: 閉じる`); K.eq(b.toasts(), [MOVED], `${what}・${btn}: 訳`);
+    }
+    const b = recorded(src); openEdit(b, "BRA", 7); type(b, '#inspEditForm [data-attr="pac"]', "33"); b.press("#edApply"); K.eq([over(b, "BRA", 7)?.pac, b.App.scenarios.length, b.toasts()], [33, 1, []], "実試合からの適用は、ふつうに入る");
+    return K.bad;
+  },
+  // 15 退場の札・入る時刻・知らせ
+  dismiss(src) {
+    const K = col();
+    for (const draft of [false, true]) {
+      const b = recorded(src); b.App.t = 1500; openEdit(b, "BRA", 7); if (draft) type(b, "#edName", "書きかけ");
+      b.App.t = 2400; b.p.lastInspect = -1e9; b.p.updateInspector(); const label = b.text("#edDismiss"); b.App.t = 2460;
+      K.eq([label, b.text("#edDismissShape").startsWith("自動 (")], ["🟥 40' 退場", true], "札が進む");
+      b.press("#edDismiss"); const og = b.App.scenario?.outages?.BRA?.[0], said = b.toasts();
+      K.eq([og?.t, og?.no], [2400, 7], "入った時刻は、札の時刻");
+      K.eq([said.length, said[0]?.startsWith("🟥 40' ") && said[0]?.includes(" 退場 — ブラジルは10人"), said[0]?.endsWith("（能力値などの書きかけは、適用していません）")], [1, true, draft], `知らせ: ${said}`);
+      K.ok(shutForm(b) && !b.shown("#inspector"), "欄ごと閉じる");
+    }
+    // もう居ない時刻では押せない・戻れば押せる
+    const b = recorded(src), s = Object.entries(b.App.match.subsActual)[0], [team, [sub]] = s; b.App.t = sub.t - 60; openEdit(b, team, sub.out);
+    b.App.t = sub.t + 60; b.p.lastInspect = -1e9; b.p.updateInspector(); K.eq(b.$("#edDismiss").disabled, true, "交代で退いたあと");
+    b.App.t = sub.t - 30; b.p.lastInspect = -1e9; b.p.updateInspector(); K.eq(b.$("#edDismiss").disabled, false, "退く前へ戻す");
+    // 検証で断られる形（実際の退場が在るチームの、別の選手）: 2 回押しても同じ訳で、欄も書きかけも残る
+    const c = recorded(src, { id: FIN }); c.App.t = 1500; openEdit(c, "ARG", 10); type(c, "#edName", "書きかけ"); const outs = () => JSON.stringify((c.App.scenario ?? E.actualScenario(c.App.match)).outages), before = outs();
+    for (const nth of [1, 2]) { if (!c.$("#edDismiss")) { K.ok(false, `断られる退場・${nth} 回目: ボタンが無い`); break; } c.press("#edDismiss"); const said = c.toasts(); K.ok(said.length === 1 && said[0].includes("1件まで"), `断られる退場・${nth} 回目の訳: ${said}`);
+      K.eq([c.shown("#inspEditForm"), c.$("#edName")?.value, outs(), c.App.scenarios.length], [true, "書きかけ", before, 1], `断られる退場・${nth} 回目: 欄・書きかけ・退場の数`); }
+    return K.bad;
+  },
+  // 16 ふつうの使い方
+  usual(src) {
+    const K = col(), { out, said } = usual(src);
+    K.eq(Object.keys(out), Object.keys(PINS), "操作の一覧");
+    for (const k of Object.keys(PINS)) K.eq(out[k], PINS[k], k);
+    K.eq([said.length, said.some((x) => x.includes("適用せずに")), said.every((x) => x.startsWith("🟥 25' "))], [2, false, true], `知らせ: ${said}`);
+    return K.bad;
+  },
+  // 17 フォーカス
+  focus(src) {
+    const K = col(), on = (b, id, what) => K.eq(b.document.activeElement.id || b.document.activeElement.dataset?.no || b.document.activeElement.tag, id, what);
+    let b = recorded(src); b.press("#btnLive"); b.press("#liveExit"); on(b, "btnLive", "✕ → 🔴 ライブ");
+    b = recorded(src, { phone: true }); b.press("#tlToggle"); b.press("#btnLive"); b.$("#timelineWrap").classList.remove("open"); b.press("#liveExit"); on(b, "tlToggle", "スマホの ✕ → 📈");
+    b = recorded(src); b.press("#btnLive"); b.press("#liveStart"); b.goal(); b.list(ARG); on(b, "matchSel", "一覧で替えたら、一覧のまま");
+    b = recorded(src); openEdit(b, "BRA", 7); b.press("#edApply"); on(b, "inspEditBtn", "適用 → 選手を編集");
+    b = recorded(src); b.press(b.all("#rosterTabs button")[0]); openEdit(b, "BRA", 7); b.press("#edDismiss"); on(b, "7", "退場 → 名簿のその選手の行");
+    b = recorded(src); b.press(b.all("#rosterTabs button")[0]); openEdit(b, "BRA", 7); b.press("#inspClose"); on(b, "7", "× → 名簿のその選手の行");
+    b = recorded(src, { phone: true }); openEdit(b, "JPN", 15); b.press("#edDismiss"); on(b, "toggleL", "名簿が閉じているスマホの退場 → 名簿を開くボタン");
+    return K.bad;
+  },
+});
+
+test("#208 ライブ: 開いて得点を入れて閉じると、開く前の試合・時刻・仮定・名簿の札・目線・画角に、画面ごと戻る", () => { assert.deepEqual(CHECKS.back(UI), []); });
+test("#208 ライブ: 編集の途中で開くと編集は閉じ、閉じると、動かした位置と「元に戻す」が続きに戻る", () => { assert.deepEqual(CHECKS.edit(UI), []); });
+test("#208 試合の切り替え: 編集を開いたまま替えても、画面が止まらず、編集が残らない", () => { assert.deepEqual(CHECKS.editSwitch(UI), []); });
+test("#208 ライブ: 別の試合へ替えるとライブが終わる。記録を保存できないときだけ、替えずに訳を出す（一覧・既定に戻る・取り込み）", () => { assert.deepEqual(CHECKS.leave(UI), []); });
+test("#208 ライブ: 試合を替えない訳と、編集を開かない訳は、見える所まで送る。ほかの知らせでは送らない", () => { assert.deepEqual(CHECKS.sent(UI), []); });
+test("#208 ライブ: 閉じたときの知らせと、保存できていない間の「⚠」が、場面のとおりに出る", () => { assert.deepEqual(CHECKS.exit(UI), []); });
+test("#208 ライブ: 作り直しが途中で止まった記録は、端末の保存を上書きしない", () => { assert.deepEqual(CHECKS.broken(UI), []); });
+test("#208 ライブ: 一覧か「既定に戻る」で開く前の試合を選ぶと、閉じたときと同じに戻る", () => { assert.deepEqual(CHECKS.backByList(UI), []); });
+test("#208 ライブ: 名簿の差し替え・続きから・延長では終わらず、控えも替わらない", () => { assert.deepEqual(CHECKS.stay(UI), []); });
+test("#208 ライブ: 閉じると、交代の小さい欄と同点の案内が、次のライブに残らない", () => { assert.deepEqual(CHECKS.rest(UI), []); });
+test("#208 ライブ: PK の全画面のまま閉じても、試合を替えても、PK の画面が残らない", () => { assert.deepEqual(CHECKS.pk(UI), []); });
+test("#208 試合の切り替え: 得点の見直しの途中でも、時刻が跳ばず、助言と名簿の編集の行が残らない", () => { assert.deepEqual(CHECKS.replay(UI), []); });
+test("#208 編集: ライブ中は、ボタン・URL・取り込みのどれからも開かず、訳を出す。ライブでなければ、開いて終われる", () => { assert.deepEqual(CHECKS.guard(UI), []); });
+test("#208 ライブ: URL から始めても再生が始まらず、閉じると、開いていた試合に戻る", () => { assert.deepEqual(CHECKS.url(UI), []); });
+test("#266 選手の編集: 選手・試合・仮定・名簿を替えると欄が閉じ、書きかけが在ったときだけ知らせる", () => { assert.deepEqual(CHECKS.form(UI), []); });
+test("#266 選手の編集: 開いたときの試合・仮定・選手と 1 つでも違えば、入れずに閉じて訳を出す", () => { assert.deepEqual(CHECKS.same(UI), []); });
+test("#266 選手の編集: 退場は、札・入る時刻・知らせの 3 つが同じ時刻になる", () => { assert.deepEqual(CHECKS.dismiss(UI), []); });
+test("#266 選手の編集: ふつうの適用・リセット・退場でできる仮定は、前の版と同じ", () => { assert.deepEqual(CHECKS.usual(UI), []); });
+test("#208・#266 閉じたあとのフォーカスが、画面に見えている続きの場所へ移る", () => { assert.deepEqual(CHECKS.focus(UI), []); });

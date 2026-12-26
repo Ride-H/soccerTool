@@ -406,9 +406,34 @@ export const REQUIREMENTS = [
 
   {
     id: "LIVE-04", area: "ux", status: "held",
-    text: "ライブ実況モードに入る/出る手段があり、ライブ中であることが画面から一目で分かる",
-    source: "issue#180",
-    checks: [{ kind: "test", file: "liveui.test.mjs", name: "ライブモードの開始と終了" }],
+    text: "ライブ実況モードに入る/出る手段があり、出ると、開く前の試合・時刻・仮定・編集に戻る。ライブ中であることが画面から一目で分かる",
+    source: "issue#180・issue#208",
+    checks: [
+      { kind: "test", file: "liveui.test.mjs", name: "ライブモードの開始と終了" },
+      { kind: "test", file: "uimodes.test.mjs", name: "開いて得点を入れて閉じると、開く前の試合・時刻・仮定・名簿の札・目線・画角に、画面ごと戻る" },
+      { kind: "test", file: "uimodes.test.mjs", name: "編集の途中で開くと編集は閉じ、閉じると、動かした位置と「元に戻す」が続きに戻る" },
+      { kind: "test", file: "uimodes.test.mjs", name: "一覧か「既定に戻る」で開く前の試合を選ぶと、閉じたときと同じに戻る" },
+    ],
+  },
+  {
+    id: "LIVE-11", area: "ux", status: "held", issue: 208,
+    text: "試合を替えたとき、前の試合の編集・選手の編集の欄・ライブ・PK の画面が残らない",
+    source: "issue#208",
+    checks: [
+      { kind: "test", file: "uimodes.test.mjs", name: "編集を開いたまま替えても、画面が止まらず、編集が残らない" },
+      { kind: "test", file: "uimodes.test.mjs", name: "選手・試合・仮定・名簿を替えると欄が閉じ、書きかけが在ったときだけ知らせる" },
+      { kind: "test", file: "uimodes.test.mjs", name: "別の試合へ替えるとライブが終わる。記録を保存できないときだけ、替えずに訳を出す" },
+      { kind: "test", file: "uimodes.test.mjs", name: "PK の全画面のまま閉じても、試合を替えても、PK の画面が残らない" },
+    ],
+  },
+  {
+    id: "UX-13", area: "ux", status: "held", issue: 266,
+    text: "選手の編集は、開いたときの選手と仮定だけに入り、退場の札と入る時刻が同じ",
+    source: "issue#266",
+    checks: [
+      { kind: "test", file: "uimodes.test.mjs", name: "開いたときの試合・仮定・選手と 1 つでも違えば、入れずに閉じて訳を出す" },
+      { kind: "test", file: "uimodes.test.mjs", name: "退場は、札・入る時刻・知らせの 3 つが同じ時刻になる" },
+    ],
   },
   {
     id: "LIVE-05", area: "ux", status: "held",

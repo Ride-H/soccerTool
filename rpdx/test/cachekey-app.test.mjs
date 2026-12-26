@@ -92,13 +92,13 @@ test("#216 画面層: 曲線の計算は、切り替えのときに試合とシ�
 /* ------------------------------ 取り出して動かす ------------------------------ */
 
 const NAMES = ["App", "teamOrder", "activeScenario", "isSim", "forkIfActual", "replaceScenario", "refreshScenario", "computeOutcome",
-  "curveStore", "curveKeyOf", "ensureCurveFor", "activeCurve", "trailCache", "errText", "ATTR_KEYS", "buildInspEdit", "commitRosterEdit"];
+  "curveStore", "curveKeyOf", "ensureCurveFor", "activeCurve", "trailCache", "errText", "ATTR_KEYS", "closeInspEdit", "inspEditSame", "canDismissAt", "dismissLabel", "autoShapeLabel", "buildInspEdit", "commitRosterEdit"];
 // 偽の画面。曲線の計算は待ち行列に入れ、flush で 1 つずつ終わらせる。結果の点数は score で決める
 const bench = (match, { worker = false } = {}) => {
   const els = new Map(), log = [], jobs = [], timers = [], toasts = [], attached = [];
   const ranges = ["pac", "sta", "def", "att", "tec", "aer"].map((k) => ({ dataset: { attr: k }, value: "70" }));
   const $ = (id) => {
-    if (!els.has(id)) els.set(id, { id, value: "", textContent: "", style: {}, classList: { add() {}, remove() {}, toggle() {} },
+    if (!els.has(id)) els.set(id, { id, value: "", textContent: "", style: {}, classList: { add() {}, remove() {}, toggle() {} }, contains: () => false, replaceChildren() {},
       querySelectorAll: () => (id === "#inspEditForm" ? ranges : []), querySelector: () => null });
     return els.get(id);
   };
@@ -113,14 +113,14 @@ const bench = (match, { worker = false } = {}) => {
       const changed = Object.keys(real).some((k) => st.score[k] !== real[k]);
       return (sc.outcome = { sig: changed ? 5 : 0, score: { ...st.score }, actualScore: { ...real }, added: changed ? [{}] : [], removed: [] });
     } },
-    $, CSS: { escape: String }, EMPTY: "", markup: () => "", putMarkup: () => {},
+    $, CSS: { escape: String }, EMPTY: "", markup: () => "", putMarkup: () => {}, document: { activeElement: null },
     toast: (text, kind) => toasts.push(text), workerCurve: () => worker,
     setTimeout: (f, ms) => { timers.push({ f, ms }); },
     dropEngineCaches: mark("drop"), renderOutcome: (busy) => log.push({ name: busy ? "compute" : "render", scenario: app.App.scenario }),
     ...Object.fromEntries(["buildScenarioChips", "buildSubList", "buildRoster", "drawEditor", "buildStatic", "updateSubSlots", "selectPlayer"].map((k) => [k, mark(k)])),
   };
   const defs = NAMES.filter((n) => defOf(UI, n));
-  const app = new Function(...Object.keys(env), `let rosterEdit = null;\n${defs.map((n) => defOf(UI, n)).join("\n")}\nreturn { ${defs.join(", ")} };`)(...Object.values(env));
+  const app = new Function(...Object.keys(env), `let rosterEdit = null, inspEdit = null;\n${defs.map((n) => defOf(UI, n)).join("\n")}\nreturn { ${defs.join(", ")} };`)(...Object.values(env));
   const step = () => jobs.shift().done([{ t: 0, v: {} }]);
   return { ...app, $, log, jobs, timers, toasts, attached, st, ranges, step, flush: () => { while (jobs.length) step(); }, count: (name) => log.filter((x) => x.name === name).length };
 };
@@ -156,6 +156,7 @@ test("#216 画面層: 能力値と名前の「適用」「リセット」は、�
   assert.deepEqual(one.attrOverrides[team][no], { pac: 70, sta: 70, def: 70, att: 70, tec: 70, aer: 70 });
   assert.equal(one.nameOverrides[team][no].ja, "甲野");
   same("適用");
+  b.buildInspEdit();   // 「適用」で欄は閉じる。続けるには、開き直す
   b.ranges[1].value = "45"; b.$("#edName").value = "乙野";
   b.$("#edApply").onclick();
   b.flush();
@@ -164,6 +165,7 @@ test("#216 画面層: 能力値と名前の「適用」「リセット」は、�
   assert.deepEqual([two.attrOverrides[team][no].sta, two.nameOverrides[team][no].ja], [45, "乙野"]);
   assert.notEqual(E.cacheKey(MATCH, one), E.cacheKey(MATCH, two), "控えの鍵が分かれる");
   same("続けて適用");
+  b.buildInspEdit();
   b.$("#edReset").onclick();
   b.flush();
   assert.equal(textOf(two), twoText, "リセット: 前の物体は 1 字も変わらない");
@@ -176,6 +178,7 @@ test("#216 画面層: 能力値と名前の「適用」「リセット」は、�
   c.App.selected = { team, no };
   c.buildInspEdit(); c.$("#edReset").onclick();
   assert.deepEqual([c.App.scenario, c.App.scenarios.length, c.count("compute")], [null, 0, 0]);
+  c.buildInspEdit();
   c.$("#edApply").onclick(); c.flush();
   assert.ok(c.App.scenarios.length === 1 && c.App.scenarios[0] === c.App.scenario && c.App.scenario.label === "シナリオ 1" && c.count("compute") === 1);
 });
@@ -338,7 +341,7 @@ test("#216 画面層: 3D の名札は、名前が変わったら前の絵を捨�
 
 /* ---------------- 選手の欄の「代謝平均」と「SPRINT / HSR」 ---------------- */
 
-const PANEL_NAMES = [...NAMES, "updateInspector", "selectPlayer", "buildScenarioChips", "setCore"];
+const PANEL_NAMES = [...NAMES, "tickInspEdit", "closeInspector", "updateInspector", "selectPlayer", "buildScenarioChips", "setCore"];
 const lineOf = (re) => (re.exec(UI) || [""])[0];
 const BUSY = ["…", "…"], NONE = ["—", "—"];
 // 選手の欄・チップ・支配核の切り替えを、本物の定義で動かす台。
@@ -350,7 +353,7 @@ const panel = (match, { instant = false } = {}) => {
   const ranges = ["pac", "sta", "def", "att", "tec", "aer"].map((k) => ({ dataset: { attr: k }, value: "70" }));
   const el = (id) => {
     const cls = new Set(), kids = [];
-    return { id, value: "", textContent: "", style: {}, kids, replaceChildren: () => { kids.length = 0; }, appendChild: (x) => kids.push(x),
+    return { id, value: "", textContent: "", style: {}, kids, contains: () => false, replaceChildren: () => { kids.length = 0; }, appendChild: (x) => kids.push(x),
       classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)), contains: (c) => cls.has(c) },
       querySelectorAll: () => (id === "#inspEditForm" ? ranges : []), querySelector: () => null };
   };
@@ -376,7 +379,7 @@ const panel = (match, { instant = false } = {}) => {
     renderOutcome: (busy) => { if (busy) b.busy++; }, rosterState: () => ({ label: "" }), psyReady: () => false,
     ...Object.fromEntries(stubs.map((k) => [k, () => ""])),
   };
-  const defs = PANEL_NAMES.filter((n) => defOf(UI, n)), lets = ["rosterEdit", "lastInspect", "metAsked"].map((n) => lineOf(new RegExp(`^  let ${n}\\b.*$`, "m")));
+  const defs = PANEL_NAMES.filter((n) => defOf(UI, n)), lets = ["rosterEdit", "inspEdit", "lastInspect", "metAsked"].map((n) => lineOf(new RegExp(`^  let ${n}\\b.*$`, "m")));
   const close = lineOf(/^  \$\("#inspClose"\)\.onclick = .*$/m);
   assert.ok(close, "× の処理がある");
   Object.assign(b, new Function(...Object.keys(env), `${lets.join("\n")}\n${defs.map((n) => defOf(UI, n)).join("\n")}\n${close}\nreturn { ${defs.join(", ")} };`)(...Object.values(env)));
