@@ -87,7 +87,7 @@
   OPP.iflAt = (match, scenario, t) => {
     const E = R.engine, T = R.tactics, D = R.danger;
     scenario = scenario || E.actualScenario(match);
-    const key = E.cacheKey(match, scenario);
+    const key = `${E.cacheKey(match, scenario)}|g${D.isGeomOnly() ? 1 : 0}`;   // #285 危険度の曲線を使うので、モードでも分ける
     let base = iflCache.get(key);
     if (!base) {
       // 8秒格子で全編を前計算（危険度曲線は既存キャッシュを再利用）

@@ -615,6 +615,122 @@ test("#216 S.fork: エンジンが知っている項目を、すべて引き継�
   assert.equal(copy.futureField, undefined, "知らない項目は引き継がない");
 });
 
+/* ------------------------------ 危険度のモード（pace 反映 ⇄ 幾何のみ） ------------------------------ */
+
+// 別に読み込んだ 2 つの世界。pace は始めから pace 反映で、geom は始めから幾何のみで計算する（下の試験で使い回す）
+let modeWorlds = null;
+const worldsOfModes = () => {
+  if (!modeWorlds) {
+    modeWorlds = { pace: freshWorld(), geom: freshWorld() };
+    modeWorlds.geom.danger.setGeomOnly(true);
+  }
+  return modeWorlds;
+};
+
+test("#285 幾何のみモードへ替えて戻しても、守備の平均・情報の圧・心理は、どれもそのモードの値（収録した全試合とひな形）", () => {
+  const { pace: P, geom: Q } = worldsOfModes();
+  const probes = {
+    "守備の平均": (R, m, sc) => R.tactics.defenseProfile(m, sc, { step: 600 }).conceded,
+    "情報の圧": (R, m, sc) => range(30, 5400, 120).map((t) => R.opponent.iflAt(m, sc, t)),
+    "心理": (R, m, sc) => R.engine.teamKeys(m).flatMap((k) => {
+      const no = Object.values(R.engine.phasesOf(m, sc, k)[0].assign)[1];
+      return range(900, 5400, 1500).map((t) => R.psy.playerAt(m, sc, k, no, t));
+    }),
+  };
+  const values = (R, m) => Object.fromEntries(Object.entries(probes).map(([k, f]) => [k, clone(f(R, m, R.engine.actualScenario(m)))]));
+  const matches = (R) => [...Object.values(R.data.MATCHES), R.generic.templateMatch()];
+  const others = matches(Q);
+  assert.ok(others.length >= 5);
+  matches(P).forEach((m, i) => {
+    const first = values(P, m), want = values(Q, others[i]);          // どちらも、その試合を初めて計算した値
+    for (const k of Object.keys(probes)) assert.notDeepEqual(first[k], want[k], `${m.meta.id} ${k}: 2 つのモードで値が違うものを見ている`);
+    // 画面と同じ替え方（setGeomOnly）は、始めの 1 試合で見る。ほかは、危険度の控えを消さない withGeom で替えて、計算を減らす
+    const inGeom = i === 0 ? (f) => { P.danger.setGeomOnly(true); try { f(); } finally { P.danger.setGeomOnly(false); } } : (f) => P.danger.withGeom(true, f);
+    inGeom(() => assert.deepEqual(values(P, m), want, `${m.meta.id}: 幾何のみ`));
+    assert.deepEqual(values(P, m), first, `${m.meta.id}: pace 反映へ戻したあと`);
+  });
+});
+
+test("#285 T.clearCaches は、守備の平均の控えも消す", () => {
+  const { pace: P } = worldsOfModes(), m = P.data.MATCH, real = P.danger.indexAt;
+  let calls = 0;
+  P.danger.indexAt = (...a) => { calls++; return real(...a); };
+  try {
+    const run = () => { calls = 0; P.tactics.defenseProfile(m, null, { step: 2000 }); return calls > 0; };
+    P.tactics.clearCaches();
+    assert.deepEqual([run(), run()], [true, false], "1 回目は計算し、2 回目は控えで答える");
+    P.tactics.clearCaches();
+    assert.equal(run(), true, "消したあとは、計算し直す");
+  } finally { P.danger.indexAt = real; }
+});
+
+test("#285 相手のハーフタイムの遅れを書いた仮定: モードを替えても、作った順を替えても、選手の位置は同じ", () => {
+  const { pace: P, geom: Q } = worldsOfModes(), ts = range(2880, 3400, 5);
+  const make = (R) => {
+    const m = R.data.MATCHES["wc2026-r32-bra-jpn"], sc = R.subs.withFormation(m, R.subs.fromActual(m, "x"), "JPN", 46, "3421").scenario;
+    delete sc.outcome;
+    sc.opponentHt = { team: "JPN", staff: 40, stages: 6, toolShare: 0 };   // 3 つの型では、遅れがモードで替わらない
+    return [m, sc];
+  };
+  const look = (R) => { R.engine.clearCaches(); const [m, sc] = make(R); return { delay: R.engine.htCorrectionOf(m, sc, "JPN").delaySec, at: snap(R, m, sc, ts) }; };
+  const base = look(P);
+  assert.ok(base.delay < 600, "遅れが上限に張り付いていない");
+  const same = (x, what) => { assert.equal(x.delay, base.delay, what); assert.equal(gap(x.at, base.at), 0, what); };
+  same(look(Q), "始めから幾何のみ");
+  same(Q.danger.withGeom(false, () => look(Q)), "幾何のみのあとに pace 反映");
+  same(P.danger.withGeom(true, () => look(P)), "pace 反映のあとに幾何のみ");
+  // 遅れを、いまのモードの危険度で計算する形にすると、位置が違う見本であること
+  const real = Q.danger.withGeom;
+  Q.danger.withGeom = (geom, fn) => fn();
+  try {
+    const x = look(Q);
+    assert.notEqual(x.delay, base.delay);
+    assert.ok(gap(x.at, base.at) > 1, "モードで位置が変わる見本で見ている");
+  } finally { Q.danger.withGeom = real; Q.engine.clearCaches(); }
+});
+
+test("#285 withGeom は、入れ子でも、中で例外が出ても、モードを元へ戻し、控えを消さない", () => {
+  const m = MATCH, opts = { step: 600 }, kept = D.curve(m, null, opts);
+  const seen = D.withGeom(true, () => [D.isGeomOnly(), D.withGeom(false, () => D.isGeomOnly()), D.isGeomOnly()]);
+  assert.deepEqual([...seen, D.isGeomOnly()], [true, false, true, false]);
+  assert.throws(() => D.withGeom(true, () => { throw new Error("中の例外"); }), /中の例外/);
+  assert.equal(D.isGeomOnly(), false);
+  assert.equal(D.curve(m, null, opts), kept);
+});
+
+test("#304 曲線の計算の途中でモードを替えても、始めのモードの値だけで、そのモードの鍵に入る。仮定の結果も同じ", async () => {
+  const { pace: P, geom: Q } = worldsOfModes(), id = "wc2026-r32-bra-jpn";
+  // 日本を始めから 3-4-2-1 にした仮定（モードで結果の得点が違う）
+  const make = (R) => { const m = R.data.MATCHES[id], sc = R.subs.withFormation(m, R.subs.fromActual(m, "x"), "JPN", 0, "3421").scenario; delete sc.outcome; return [m, sc]; };
+  // plan = { 何回目の区切りのあと: 替えるモード }
+  const run = (m, sc, opts, plan) => new Promise((done) => {
+    let n = 0;
+    D.curveAsync(m, sc, opts, () => { n++; if (n in plan) D.setGeomOnly(plan[n]); }, done);
+  });
+  const [m, sc] = make(RPDX), [pm, psc] = make(P), [qm, qsc] = make(Q);
+  const wide = { step: 48, includeGK: false }, right = P.danger.curve(pm, psc, wide), other = Q.danger.curve(qm, qsc, wide);
+  assert.ok(curveGap(right, other) > 1, "2 つのモードで曲線が違う");
+  emptyAll();
+  try {
+    // 1 回替えて、そのまま
+    assert.equal(curveGap(await run(m, sc, wide, { 10: true }), right), 0, "1 回替えた: 返る値");
+    assert.equal(curveGap(D.curve(m, sc, wide), other), 0, "幾何のみの鍵には入っていない");
+    D.withGeom(false, () => assert.equal(curveGap(D.curve(m, sc, wide), right), 0, "pace 反映の鍵"));
+    assert.equal(curveGap(await run(m, sc, { ...wide, geomOnly: false }, {}), right), 0, "幾何のみの間に、pace 反映を渡す");
+    // 始めのモードを渡す（いまのモードは pace 反映のまま）
+    D.setGeomOnly(false);
+    assert.equal(curveGap(await run(m, sc, { ...wide, geomOnly: true }, {}), other), 0, "渡したモードで計算する");
+    assert.equal(curveGap(D.curve(m, sc, wide), right), 0, "いまのモードの鍵には入っていない");
+    // 2 回替えて、元へ戻す。結果の計算は、この曲線を控えから引く
+    const fine = { step: 8, includeGK: false };
+    const got = await run(m, sc, fine, { 8: true, 24: false });
+    assert.equal(D.isGeomOnly(), false);
+    assert.equal(D.curve(m, sc, fine), got, "控えに残った曲線を見ている");
+    assert.deepEqual(clone(SIM.outcome(m, sc)), clone(P.sim.outcome(pm, psc)), "仮定の結果");
+    assert.equal(curveGap(got, P.danger.curve(pm, psc, fine)), 0, "2 回替えた: 控えの値");
+  } finally { D.setGeomOnly(false); }
+});
+
 /* ------------------------------ 増えたら落ちる ------------------------------ */
 
 const SRC = Object.fromEntries(readdirSync(srcDir).filter((f) => f.endsWith(".mjs")).map((f) => [f, readFileSync(join(srcDir, f), "utf8")]));
@@ -632,7 +748,7 @@ test("#216 控えの鍵: scenarioKey や物体で引く控えが増えたら落�
   const keys = linesOf(/\bconst (?:key|memoKey|sk) =/).filter((l) => !/E\.(?:cacheKey|planCacheKey)\(match, scenario\)/.test(l));
   assert.deepEqual(keys, [
     "danger.mjs: const key = curveKey(match, scenario, step, opts);",
-    "danger.mjs: const key = curveKey(match, scenario, step, opts);",
+    "danger.mjs: const key = D.withGeom(geom, () => curveKey(match, scenario, step, opts));",
     "engine.mjs: const key = `${team}|${outage.t}|${outage.no}|${shapeId}|${fromShape}|${Object.entries(assign11).sort().map(([k, v]) => k + v).join(\",\")}`;",
     "live.mjs: const key = L.playerKey(teamName, name);",         // 選手ごとの集計（計算の控えではない）
   ]);

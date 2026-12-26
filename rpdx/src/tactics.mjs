@@ -47,7 +47,7 @@
 
   // フェーズ別の時間集計 [秒]（チーム別・2s格子・シナリオ毎にキャッシュ）
   const shareCache = new Map();
-  T.clearCaches = () => shareCache.clear();
+  T.clearCaches = () => { shareCache.clear(); defProfCache.clear(); };
   T.phaseShares = (match, scenario) => {
     scenario = scenario || E.actualScenario(match);
     const key = E.cacheKey(match, scenario);
@@ -269,9 +269,9 @@
   T.defenseProfile = (match, scenario, opts = {}) => {
     scenario = scenario || E.actualScenario(match);
     const step = opts.step || 90;
-    const key = E.cacheKey(match, scenario) + "|" + step;
-    if (defProfCache.has(key)) return defProfCache.get(key);
     const D = R.danger;
+    const key = `${E.cacheKey(match, scenario)}|${step}|g${D.isGeomOnly() ? 1 : 0}`;   // #285 モードでも分ける
+    if (defProfCache.has(key)) return defProfCache.get(key);
     const range = E.playedRange(match);
     const keys = E.teamKeys(match);
     const acc = {};

@@ -102,6 +102,7 @@ const CALLS = {
     threatAt: (w) => w.R.danger.threatAt(40, 3, 1),
     setGeomOnly: { call: (w) => w.R.danger.setGeomOnly(true), empty: NOTHING },
     isGeomOnly: (w) => w.R.danger.isGeomOnly(),
+    withGeom: (w) => w.R.danger.withGeom(true, () => w.R.danger.indexAt(w.m, w.sc, T0)),
     indexFor: (w) => w.R.danger.indexFor(w.m, w.st.hold, w.k),
     indexAt: (w) => w.R.danger.indexAt(w.m, w.sc, T0),
     indexSmooth: (w) => w.R.danger.indexSmooth(w.m, w.sc, T0),

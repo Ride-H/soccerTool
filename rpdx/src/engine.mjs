@@ -382,7 +382,8 @@
     const base = o.archetype && R.opponent.ARCHETYPES[o.archetype] ? R.opponent.ARCHETYPES[o.archetype] : {};
     const setup = { ...base, ...o };
     const prof = R.opponent.profile(setup);
-    const sat = R.opponent.htSaturation(match, E.actualScenario(match), setup);
+    // #285 遅れは体制の仮定で、危険度の見方（幾何のみモード）では替えない。いつも pace 反映の危険度で計算する
+    const sat = R.danger.withGeom(false, () => R.opponent.htSaturation(match, E.actualScenario(match), setup));
     const delayMin = clamp(((prof.scores.overall - 1) / 4) * 7 + sat.backlog * 1.5, 0, 10);
     const out = {
       delaySec: delayMin * 60,
