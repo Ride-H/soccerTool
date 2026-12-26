@@ -7,12 +7,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SRC_ORDER } from "./load.mjs";
 import { freshMaker, loadCtx, MUT } from "./live222.mjs";
-import { CHECKS, CLAMP, FLAG, MARK, UNDO } from "./live222-checks.mjs";
+import { CHECKS, CLAMP, FLAG, MARK, UNDO, firstBad } from "./live222-checks.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fresh = freshMaker(join(here, "..", "src"), SRC_ORDER);
 const ctx = loadCtx(here, fresh());
 const L = "live.mjs", E = "engine.mjs", G = "generic.mjs", I = "inputs.mjs";
+// 見本の名前を見ない行は、1 つ目の合わない所で止める（例外で止まるのも「落ちた」。中身は firstBad）
+const falls = (c, mk) => firstBad(() => CHECKS[c](mk, ctx)) !== null;
 
 // [戻す形の名前, { ファイル: [[いまの文, 戻した文]] }, 落ちるはずの確かめ, 落ちなければならない見本の名前（在るときだけ。合わない所の文の始まり）]
 const MUTANTS = [
@@ -105,6 +107,7 @@ for (const [name, patches, checks, must] of MUTANTS) {
     mk();                                   // 差し替える文が見つからなければ、ここで例外になる（戻し方が古い）
     const lines = [];
     const fell = checks.filter((c) => {
+      if (!must) return falls(c, mk);
       try { const bad = CHECKS[c](mk, ctx); lines.push(...bad); return bad.length > 0; } catch { return true; }      // 例外で止まるのも「落ちた」に数える
     });
     assert.deepEqual(fell, checks, "戻しても落ちない確かめがある（見る力が無い）");
@@ -114,4 +117,6 @@ for (const [name, patches, checks, must] of MUTANTS) {
 test("#222 戻す形の名前が重なっていない・確かめの名前が在る", () => {
   assert.equal(new Set(MUTANTS.map((m) => m[0])).size, MUTANTS.length);
   assert.deepEqual(MUTANTS.flatMap((m) => m[2]).filter((c) => !CHECKS[c]), []);
+  assert.equal(falls("orderAndUndo", fresh), false, "壊していない版を「落ちた」と言った（止める形 falls か firstBad の誤り）");
+  assert.equal(firstBad(() => { throw new Error("見本"); }), "例外: 見本", "例外で止まった物を「落ちた」に数えていない");
 });
