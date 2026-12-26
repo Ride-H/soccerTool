@@ -13,10 +13,10 @@
 
 | ID | 区分 | 約束 | 状態 | 検証手段 |
 |---|---|---|---|---|
-| DET-01 | engine | 純関数 f(t): どの時刻を叩いても同一世界（スクラブ・ジャンプ・順序非依存） | 担保 | engine.test.mjs 「決定論: 同一時刻の二重評価が完全一致」<br>property.test.mjs 「生成シナリオ空間で決定論」<br>property.test.mjs 「スクラブ順序非依存」<br>cachekey.test.mjs 「結果が付く前に描いた時刻を、付いたあとに描き直しても、別に作った世界と同じ位置」<br>cachekey-exit.test.mjs 「中身が同じ別の物体で幾何のみモードを替えても、前のモードの結果が出ない」<br>cachekey-app.test.mjs 「短い印が同じになる別の編集でも、曲線が混ざらない」<br>workercurve.test.mjs 「仮定を渡して返った危険度の線が、画面の側の計算と全部の点で同じ」 |
+| DET-01 | engine | 純関数 f(t): どの時刻を叩いても同一世界（スクラブ・ジャンプ・順序非依存）（例外: 同じ時刻でも、それまでにどの計算をしたかで、位置がずれることがある。ずれの大きさは、ボールでは、動き出してから約 1 秒の間に最大 3.6m（収録した 4 試合で測った値）、選手では、ボールの持ち手が替わるちょうどその時刻だけ、最大 14.6m（収録した 4 試合と、もしもの試合 4 つで測った値）。選手のずれは、再生中にはほぼ見えず、その時刻で止めたときに出ることがある見込み（画面では未確認）。#223 で直す） | 未充足（#223） | engine.test.mjs 「決定論: 同一時刻の二重評価が完全一致」<br>property.test.mjs 「生成シナリオ空間で決定論」<br>property.test.mjs 「スクラブ順序非依存」<br>cachekey.test.mjs 「結果が付く前に描いた時刻を、付いたあとに描き直しても、別に作った世界と同じ位置」<br>cachekey-exit.test.mjs 「中身が同じ別の物体で幾何のみモードを替えても、前のモードの結果が出ない」<br>cachekey-app.test.mjs 「短い印が同じになる別の編集でも、曲線が混ざらない」<br>workercurve.test.mjs 「仮定を渡して返った危険度の線が、画面の側の計算と全部の点で同じ」 |
 | DET-02 | engine | 乱数を使わない（描画層に Math.random を残さない・位相とテクスチャはシード化） | 担保 | visualgate.test.mjs 「決定論契約: 描画層（app/*.mjs）に Math.random を残さない」<br>visualgate.test.mjs 「決定論契約: 位相・テクスチャがシード化されている」 |
 | DET-03 | engine | 世界状態ダイジェストが golden と一致（意図しない挙動変化の検出） | 担保 | golden.test.mjs 「golden: 世界状態ダイジェストがスナップショットと一致」 |
-| PHY-01 | engine | 選手の速度上限 ≤9.9m/s を構成的に保証 | 担保 | engine.test.mjs 「速度上限: 全選手 9.9m/s 以下」<br>property.test.mjs 「生成シナリオ空間で速度上限」 |
+| PHY-01 | engine | 選手の速度上限 ≤9.9m/s を構成的に保証（ライブの試合では超えることがある — README の「ライブ実況（#180）」の項） | 担保 | engine.test.mjs 「速度上限: 全選手 9.9m/s 以下」<br>property.test.mjs 「生成シナリオ空間で速度上限」<br>periodspeed.test.mjs 「表示の速さ: どのピリオドの始まりでも、出ている全員が 9.9m/s 以下」 |
 | PHY-02 | engine | 常時 11 人×2 チーム・GK 各 1・全員ピッチ内・支配率合計 100%・顔ぶれは、先発・交代・退場と同じ（同じ分につないだ交代と、陣形を変えたあとに背番号を替えた自作の試合を除く。#288 ほか） | 担保 | engine.test.mjs 「常時11人×2チーム・全員ピッチ内」<br>property.test.mjs 「生成シナリオ空間で保存則」<br>rostermembers.test.mjs 「先発 ＋ 残っている交代 − 退場 と同じ」 |
 | PHY-03 | engine | ボールは瞬間移動しない（0.1s で ≤5m）・チェーン境界でも C0 連続 | 担保 | ballphysics.test.mjs 「ballAt: 全走査で 0.1s ステップ移動 ≤ 5m」<br>ballphysics.test.mjs 「リスタート解放はセグメント終端までに完了し境界がC0連続」 |
 | PHY-04 | engine | ボールのバウンドとマグヌス曲がりが決定論・端点（アンカー時刻）を保存 | 担保 | ballphysics.test.mjs 「bounceHeight: 端点で接地・頂点が h・反発でピークが e² 減衰」<br>ballphysics.test.mjs 「端点（アンカー時刻）でマグヌス曲がりは0」<br>branchsweep.test.mjs 「engine.ballBounceHeight: 全区間で 0.11m 以上」 |
@@ -70,6 +70,7 @@
 | UX-06 | ux | PK 戦の進行（5 本ずつ・打ち切り・サドンデス）と蹴る順番を、位置エンジンに載せずに扱う | 担保 | live.test.mjs 「PK戦: 残り本数で追いつけなくなったら」<br>live.test.mjs 「PK戦: 5 本ずつで同点ならサドンデスへ入り」<br>live.test.mjs 「PK戦: 順番を変えても記録済みの本は」 |
 | OPS-08 | ops | 視覚回帰の golden は 3D レンダリングだけを比較し、UI の変更で再ベースラインを要求しない | 担保 | 視覚 golden 差分（許容内） |
 | TAC-12 | engine | 試合中の PK と PK 戦を別のデータとして持つ（互いの集計・順番・危険度を汚さない） | 担保 | live.test.mjs 「試合中の PK: 試合時間を持ち、同じチームに連続で」<br>live.test.mjs 「PK 戦と試合中の PK が互いの集計・順番を汚さない」<br>live.test.mjs 「試合中の PK: 危険度に効く／PK 戦は効かない」<br>live.test.mjs 「試合 ID: 入力のどの項目を変えても世界が作り直される」 |
+| TAC-13 | engine | 守備ブロックの読み出し（ライン高・中央閉鎖）は、どのピリオドでも自ゴールの側から測る | 担保 | defense.test.mjs 「守備ブロックの高さ: どのピリオドでも、キーパーの居る側から測った高さと同じ」<br>defense.test.mjs 「向きの約束: 決勝の 106 分の得点の球は、守る側のキーパーの居る側に在る」<br>defense.test.mjs 「守備ブロックの値: 決勝は延長後半も自ゴールから・延長の無い 3 試合は前と同じ」<br>defense.test.mjs 「上の確かめが働いている: 向きの直しを戻すと落ち」 |
 | UX-07 | ux | PK 戦は全画面モードで、危険度・タイムラインを消し、試合時刻を終端に置く | 担保 | ツール rpdx/tools/ui-probe.mjs |
 | UX-08 | ux | アディショナルタイムを試合中に入力でき、終端と保存へ反映される | 担保 | live.test.mjs 「AT: 変更すると終端が動き、入力済みの記録は」<br>bundle.test.mjs 「バンドル: アディショナルタイムが往復する」 |
 | UX-09 | ux | 自作の試合で延長戦を行える（後半終了で選び、延長前半・延長後半へ進む）。ライブの延長で入れた出来事は、時計どおりの時刻・「分」・攻める向きで記録される | 担保 | live.test.mjs 「延長: 未指定なら従来どおり」<br>live.test.mjs 「延長: 後半終了で止まり、延長前半・延長後半へ順に進む」<br>live.test.mjs 「延長: 途中で延長を足しても記録が失われず」<br>bundle.test.mjs 「バンドル: 延長の有無と延長の AT が往復する」<br>live222.test.mjs<br>live222-order.test.mjs 「延長を選ぶ前と後で、後半の終わりの 60 秒より前が変わらない」 |

@@ -305,7 +305,7 @@
     const st = E.stateAt(match, scenario, t);
     const out = st.players.filter(p => p.onPitch && p.team === team && p.role !== "GK");
     if (out.length < 7) return null;
-    const half = t < match.time.h2.start ? "h1" : "h2";
+    const half = E.halfOf(match, t) === 1 ? "h1" : "h2";
     const dir = match.dir[team][half];                              // 攻撃方向
     const ownGoalX = -dir * 52.5;
     // 最終ライン: 自ゴールに近い順の外野4人の平均x（#27の合意ラインと同思想の軽量版）

@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-mraHO7MrcfQ99bCpJieANdLbyhql/ePuAK1l2+P7hs8=' 'sha256-FlY5/jshN1TQMvm7Tv26ri9pxu5t4g4spiUvOz/v+CM='; style-src 'unsafe-inline'; style-src-elem 'sha256-IcSK6aMQlDJdlFPxqrJ3kIlH3L9EytAdhZ++v2BI7xw='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-xHVmQE54HQcpj5YNeZcoziP72CR4KEyYwecReS0sR1o=' 'sha256-FlY5/jshN1TQMvm7Tv26ri9pxu5t4g4spiUvOz/v+CM='; style-src 'unsafe-inline'; style-src-elem 'sha256-IcSK6aMQlDJdlFPxqrJ3kIlH3L9EytAdhZ++v2BI7xw='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <script>window.__rpdxCsp=0;document.addEventListener("securitypolicyviolation",function(e){window.__rpdxCsp++;try{console.warn("CSP",e.violatedDirective,e.blockedURI)}catch(_){}});</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RPD-X | 日本 × ブラジル 2026 — D²-Field 戦術解析</title>
@@ -4320,6 +4320,11 @@ window.addEventListener("error", (e) => {
   const buildChain = (match, scenario) => {
     const key = E.cacheKey(match, scenario);
     if (chainCache.has(key)) return chainCache.get(key);
+    // #223 ライン計算の途中で初めて流れを作るときも、ライン計算の旗は下ろして作る。立てたままだと、位置の計算の
+    // 一部が止まった別の世界で流れができ、ふつうの鍵で控えに残る（最初に呼んだ関数で、保持者が変わる）。
+    // 終わったら、呼んだ側の値に戻す（残りのライン計算は、旗の立ったまま続ける）
+    const lineWas = lineComputing;
+    lineComputing = false;
     chainBuilding = true;   // 生成中はチェーン由来アンカーを参照しない（循環回避・決定論）
     try {
     const range = E.playedRange(match);
@@ -4626,7 +4631,7 @@ window.addEventListener("error", (e) => {
     const chain = { segs, plus, minus, anchors, calm: inCalm };
     chainCache.set(key, chain);
     return chain;
-    } finally { chainBuilding = false; }
+    } finally { chainBuilding = false; lineComputing = lineWas; }
   };
 
   // 接触の点・ランダムな再開を置かない時刻か（試験・検証用）
@@ -5762,12 +5767,19 @@ window.addEventListener("error", (e) => {
     const upto = Math.min(t, pr.to);
     let lastT = arr.ts[arr.ts.length - 1], acc = arr.ds[arr.ds.length - 1];
     if (upto > lastT) {
-      let prev = null;
+      let prev = null, prevU = 0;   // prevU = 前の点を読んだ時刻
       for (let tt = lastT; tt <= upto; tt += STEP) {
         if (tt < pr.from) { arr.ts.push(tt); arr.ds.push(acc); continue; }
-        const st = E.stateFrozenPos(match, scenario, team, no, Math.max(tt, pr.from + 0.02));
+        const u = Math.max(tt, pr.from + 0.02);
+        const st = E.stateFrozenPos(match, scenario, team, no, u);
+        // #226 陣地の入れ替えは動きに数えない: 前の点と陣地が違えば、入れ替え直後の位置から測る。
+        // 数えない動きは、始まりが整数の秒なら 0.02 秒ぶん、そうでなければ最大 1 秒ぶん
+        if (prev && E.halfOf(match, prevU - 0.01) !== E.halfOf(match, u - 0.01)) {
+          const s0 = match.time["h" + E.periodOf(match, u)].start + 0.02;
+          prev = E.stateFrozenPos(match, scenario, team, no, s0);
+        }
         if (prev) acc += Math.min(Math.hypot(st.x - prev.x, st.y - prev.y), 9.8 * STEP);
-        prev = st;
+        prev = st; prevU = u;
         arr.ts.push(tt); arr.ds.push(acc);
       }
     }
@@ -5782,6 +5794,16 @@ window.addEventListener("error", (e) => {
     const pr = E.presenceOf(match, scenario, team, no);
     if (!pr || t < pr.from + 0.6 || t > pr.to) return 0;
     const dt = 0.5;
+    // #226 2 点の間で陣地が入れ替わったら、入れ替えのあとの動きだけで測る。
+    // stateFrozenPos は 0.01 秒前の位置を返すので、陣地も同じ時刻で見る（引く順も同じにする）
+    if (E.halfOf(match, t - dt - 0.01) !== E.halfOf(match, t - 0.01)) {
+      const s0 = match.time["h" + E.periodOf(match, t)].start + 0.02;
+      if (pr.to < s0 + 0.1) return 0;
+      const t1 = Math.max(t, s0 + 0.1);
+      const p = E.stateFrozenPos(match, scenario, team, no, s0);
+      const q = E.stateFrozenPos(match, scenario, team, no, t1);
+      return (Math.hypot(q.x - p.x, q.y - p.y) / (t1 - s0)) * 3.6;
+    }
     const a = E.stateFrozenPos(match, scenario, team, no, t - dt);
     const b = E.stateFrozenPos(match, scenario, team, no, t);
     return (Math.hypot(b.x - a.x, b.y - a.y) / dt) * 3.6;
@@ -8161,7 +8183,7 @@ window.addEventListener("error", (e) => {
     const st = E.stateAt(match, scenario, t);
     const out = st.players.filter(p => p.onPitch && p.team === team && p.role !== "GK");
     if (out.length < 7) return null;
-    const half = t < match.time.h2.start ? "h1" : "h2";
+    const half = E.halfOf(match, t) === 1 ? "h1" : "h2";
     const dir = match.dir[team][half];                              // 攻撃方向
     const ownGoalX = -dir * 52.5;
     // 最終ライン: 自ゴールに近い順の外野4人の平均x（#27の合意ラインと同思想の軽量版）

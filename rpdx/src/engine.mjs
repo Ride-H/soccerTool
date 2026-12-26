@@ -921,6 +921,11 @@
   const buildChain = (match, scenario) => {
     const key = E.cacheKey(match, scenario);
     if (chainCache.has(key)) return chainCache.get(key);
+    // #223 ライン計算の途中で初めて流れを作るときも、ライン計算の旗は下ろして作る。立てたままだと、位置の計算の
+    // 一部が止まった別の世界で流れができ、ふつうの鍵で控えに残る（最初に呼んだ関数で、保持者が変わる）。
+    // 終わったら、呼んだ側の値に戻す（残りのライン計算は、旗の立ったまま続ける）
+    const lineWas = lineComputing;
+    lineComputing = false;
     chainBuilding = true;   // 生成中はチェーン由来アンカーを参照しない（循環回避・決定論）
     try {
     const range = E.playedRange(match);
@@ -1227,7 +1232,7 @@
     const chain = { segs, plus, minus, anchors, calm: inCalm };
     chainCache.set(key, chain);
     return chain;
-    } finally { chainBuilding = false; }
+    } finally { chainBuilding = false; lineComputing = lineWas; }
   };
 
   // 接触の点・ランダムな再開を置かない時刻か（試験・検証用）
@@ -2363,12 +2368,19 @@
     const upto = Math.min(t, pr.to);
     let lastT = arr.ts[arr.ts.length - 1], acc = arr.ds[arr.ds.length - 1];
     if (upto > lastT) {
-      let prev = null;
+      let prev = null, prevU = 0;   // prevU = 前の点を読んだ時刻
       for (let tt = lastT; tt <= upto; tt += STEP) {
         if (tt < pr.from) { arr.ts.push(tt); arr.ds.push(acc); continue; }
-        const st = E.stateFrozenPos(match, scenario, team, no, Math.max(tt, pr.from + 0.02));
+        const u = Math.max(tt, pr.from + 0.02);
+        const st = E.stateFrozenPos(match, scenario, team, no, u);
+        // #226 陣地の入れ替えは動きに数えない: 前の点と陣地が違えば、入れ替え直後の位置から測る。
+        // 数えない動きは、始まりが整数の秒なら 0.02 秒ぶん、そうでなければ最大 1 秒ぶん
+        if (prev && E.halfOf(match, prevU - 0.01) !== E.halfOf(match, u - 0.01)) {
+          const s0 = match.time["h" + E.periodOf(match, u)].start + 0.02;
+          prev = E.stateFrozenPos(match, scenario, team, no, s0);
+        }
         if (prev) acc += Math.min(Math.hypot(st.x - prev.x, st.y - prev.y), 9.8 * STEP);
-        prev = st;
+        prev = st; prevU = u;
         arr.ts.push(tt); arr.ds.push(acc);
       }
     }
@@ -2383,6 +2395,16 @@
     const pr = E.presenceOf(match, scenario, team, no);
     if (!pr || t < pr.from + 0.6 || t > pr.to) return 0;
     const dt = 0.5;
+    // #226 2 点の間で陣地が入れ替わったら、入れ替えのあとの動きだけで測る。
+    // stateFrozenPos は 0.01 秒前の位置を返すので、陣地も同じ時刻で見る（引く順も同じにする）
+    if (E.halfOf(match, t - dt - 0.01) !== E.halfOf(match, t - 0.01)) {
+      const s0 = match.time["h" + E.periodOf(match, t)].start + 0.02;
+      if (pr.to < s0 + 0.1) return 0;
+      const t1 = Math.max(t, s0 + 0.1);
+      const p = E.stateFrozenPos(match, scenario, team, no, s0);
+      const q = E.stateFrozenPos(match, scenario, team, no, t1);
+      return (Math.hypot(q.x - p.x, q.y - p.y) / (t1 - s0)) * 3.6;
+    }
     const a = E.stateFrozenPos(match, scenario, team, no, t - dt);
     const b = E.stateFrozenPos(match, scenario, team, no, t);
     return (Math.hypot(b.x - a.x, b.y - a.y) / dt) * 3.6;
