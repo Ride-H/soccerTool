@@ -22,7 +22,7 @@ const defOf = (src, name) => {
 };
 const NAMES = ["teamOrder", "LIVE_EVENTS", "liveState", "liveTimeNow", "liveOnly", "liveRecord", "liveNoteAdd", "liveNoteUndo", "LIVE_BREAK",
   "LIVE_LS", "liveSave", "liveHasSaved", "liveRebuild", "liveLog", "liveSetExtra", "liveRenderEnd", "liveRenderBar", "livePickSub", "liveAdd",
-  "pkState", "pkTeamKeys", "pkReset", "pkCommit", "bindPk", "bindLive", "liveTick"];
+  "pkState", "pkTeamKeys", "pkTeam", "pkReset", "pkFillWho", "pkRefresh","pkRenderOrder", "pkRenderResult", "pkFilter", "pkRenderTally", "pkFieldOf", "pkCommit", "bindPk", "bindLive", "liveTick"];
 
 // 偽の画面。at = 試合の時刻まで進める・press = ボタンを押す・add = チームを選んで出来事を押す
 const bench = (src, { cfg = G.template(), session = null, holds = {} } = {}) => {
@@ -30,20 +30,28 @@ const bench = (src, { cfg = G.template(), session = null, holds = {} } = {}) => 
   const noop = () => {};
   const make = () => ({ style: {}, dataset: {}, children: [], textContent: "", value: "", classList: { add: noop, remove: noop, toggle: noop }, setAttribute: noop, focus: noop,
     appendChild(c) { this.children.push(c); return c; }, replaceChildren(...c) { this.children = c; }, hasChildNodes() { return this.children.length > 0; } });
-  const els = new Map(), store = new Map();
-  const $ = (id) => { if (!els.has(id)) els.set(id, make()); return els.get(id); };
+  // 選ぶ欄: 一覧を作り直すと先頭に戻り、一覧に無い番号を入れると空になる
+  const select = () => { let v = ""; const el = make(); el.options = []; return Object.defineProperty(el, "value", { get: () => v, set: (x) => { v = el.options.includes(String(x)) ? String(x) : ""; } }); };
+  const els = new Map(), store = new Map(), order = [];   // order = 作り直し・保存・帯・知らせの、呼ばれた順
+  const $ = (id) => { if (!els.has(id)) els.set(id, ["#pkKicker", "#pkGk"].includes(id) ? select() : make()); return els.get(id); };
+  // 光を持つボタン（助走・GK・種類・見る範囲）
+  const lamp = (key, val) => { const on = new Set(), el = make(); el.dataset[key] = val; el.classList = { add: (c) => on.add(c), remove: (c) => on.delete(c), toggle: (c, v = !on.has(c)) => { v ? on.add(c) : on.delete(c); }, contains: (c) => on.has(c) }; return el; };
+  const lamps = { "#pkPanel [data-pkapp]": ["L", "C", "R"].map((v) => lamp("pkapp", v)), "#pkPanel [data-pkgk]": ["L", "C", "R", "S"].map((v) => lamp("pkgk", v)),
+    "#pkKind [data-pkkind]": ["shootout", "match"].map((v) => lamp("pkkind", v)), "#pkScope [data-pkscope]": ["kicker", "team", "all"].map((v) => lamp("pkscope", v)) };
+  const markup = (s, ...v) => s.reduce((a, x, i) => a + [v[i - 1]].flat().join("") + x);
   const App = { match: null, t: 0 };
   // 交代を選ぶ画面が読む「いまピッチに居る選手」は、先発の一覧で代える（位置を計算しないため）
   const stateAt = (m) => ({ players: m.teamOrder.flatMap((team) => Object.values(m.teams[team].phases[0].assign).map((no) => ({ team, no, onPitch: true }))) });
   const env = { R: RPDX, E: { ...E, stateAt }, G, SCN: RPDX.scenlib, App, $, holds, clamp: RPDX.noise.clamp, Date: { now: () => wall }, renderer: null,
-    document: { createElement: make, querySelectorAll: () => [], body: make() },
-    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, v); }, removeItem: (k) => { store.delete(k); } },
-    setMatch: (m) => { App.match = m; }, ...Object.fromEntries(["applyHolds", "pkFillWho", "pkRenderTally", "pkOpen", "pkGoShootout", "liveExit", "liveEnter", "liveRestore"].map((k) => [k, noop])) };
+    document: { createElement: make, querySelectorAll: (sel) => sel.split(",").flatMap((x) => lamps[x.trim()] ?? []), body: make() },
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { order.push("保存"); store.set(k, v); }, removeItem: (k) => { store.delete(k); } },
+    markup, EMPTY: "", putMarkup: (el, m) => { el.options = [...m.matchAll(/<option value="([^"]*)"/g)].map((x) => x[1]); el.value = el.options[0]; },
+    setMatch: (m) => { order.push("作り直し"); App.match = m; }, applyHolds: () => { order.push("帯"); }, ...Object.fromEntries(["pkOpen", "pkGoShootout", "liveExit", "liveEnter", "liveRestore"].map((k) => [k, noop])) };
   const u = new Function(...Object.keys(env), `${NAMES.map((n) => defOf(src, n)).join("\n")}\nreturn { liveState, pkState, liveRebuild, liveRenderBar, bindLive, liveTick };`)(...Object.values(env));
   u.liveState.session = session ?? L.create(cfg);
   u.bindLive(); u.liveRebuild(); u.liveRenderBar();
   const b = {
-    App, $, st: u.liveState, pk: u.pkState, T: () => App.match.time,
+    App, $, st: u.liveState, pk: u.pkState, order, T: () => App.match.time,
     log: () => $("#liveLog").textContent, now: () => L.tAt(u.liveState.session, wall), running: () => L.isRunning(u.liveState.session),
     wait: (ms) => { wall += ms; u.liveTick(); },
     at: (t) => { b.wait(Math.round((t - b.now()) * 1000)); return b; },
@@ -225,6 +233,27 @@ const CHECKS = {
     K.eq(step(d, 2, 2), "", "延長なし");
     return K.bad;
   },
+  // #265 試合中の PK は、記録でも取り消しでも「作り直し → 保存 → 帯」を 1 回ずつ。PK 戦では作り直さない
+  order(src) {
+    const K = col(), b = bench(src).toH2(), ran = (go, want, what) => { b.order.length = 0; go(); K.eq(b.order, want, what); }, all = ["作り直し", "保存", "帯"];
+    b.team(0); b.pk.kind = "match";
+    for (const [what, id] of [["○", "#pkOk"], ["✕", "#pkNg"]]) { b.pk.cell = 4; ran(() => b.press(id), all, `試合中の PK ${what}`); }
+    ran(() => b.press("#pkUndo"), all, "試合中の PK の取り消し");
+    b.pk.kind = "shootout"; b.pk.cell = 4;
+    ran(() => b.press("#pkOk"), ["保存"], "PK 戦の記録"); ran(() => b.press("#pkUndo"), ["保存"], "PK 戦の取り消し");
+    return K.bad;
+  },
+  // #265 選手の欄の「G×N」の数え方（ui.mjs の文を取り出して、そのまま動かす）
+  goals(src) {
+    const K = col(), hit = /const goals = (evs\.filter\(.*\)\.length);/.exec(src);
+    assert.ok(hit, "ui.mjs に「G×N」を数える文がある");
+    const count = new Function("evs", "team", "no", "App", "E", `return ${hit[1]};`), s0 = L.create(G.template()), [A, B] = G.templateMatch().teamOrder;
+    const n = (s, team, no) => { const m = L.matchOf(s); return count(E.eventsOf(m, E.actualScenario(m)), team, no, { match: m, t: 700 }, E); };
+    const pen = (scored, kicker) => L.withPenalty(s0, { t: 600, team: A, kicker, cell: 4, scored });
+    K.eq([n(pen(true, 10), A, 10), n(pen(true, 10), A, 9), n(pen(true, 10), B, 10), n(pen(false, 10), A, 10)], [1, 0, 0, 0], "10 番の PK ○（本人・別の番号・相手の 10 番）と ✕");
+    K.eq(n(L.withEvent(s0, { t: 600, type: "goal", team: A, no: 10 }), A, 10), 1, "ふつうの得点");
+    return K.bad;
+  },
 };
 
 test("#222 画面: 記録の知らせは、試合に置かれた時刻で出す（得点など・交代・試合中の PK）", () => { assert.deepEqual(CHECKS.record(UI), []); });
@@ -234,6 +263,8 @@ test("#222 画面: 区切りの案内は、次に始めるピリオドで出し�
 test("#222 画面: 延長を選ぶボタン 2 つは時計を止めてから選び、やめると試合が選ぶ前に戻る", () => { assert.deepEqual(CHECKS.choose(UI), []); });
 test("#222 画面: 延長の記録がある間は「延長をやめる」を出さず、理由を出す", () => { assert.deepEqual(CHECKS.locked(UI), []); });
 test("#222 画面: 後半の終わりの区切りで後半を延ばしたときだけ、続け方を知らせる", () => { assert.deepEqual(CHECKS.added(UI), []); });
+test("#265 画面: 試合中の PK の記録と取り消しは、作り直し → 保存 → 帯の順に 1 回ずつ。PK 戦では作り直さない", () => { assert.deepEqual(CHECKS.order(UI), []); });
+test("#265 画面: 選手の「G×N」に、その選手が決めた PK が入る（外れた PK は入らない）", () => { assert.deepEqual(CHECKS.goals(UI), []); });
 
 // [戻す形の名前, [[いまの文, 戻した文], …], 落ちるはずの確かめ]
 const LOG = "liveLog(liveNoteAdd(before, liveState.session));";

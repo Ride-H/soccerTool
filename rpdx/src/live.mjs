@@ -564,7 +564,7 @@
     const score = { [kA]: 0, [kB]: 0 };
     // 決まった PK は得点。PK 戦の成否はここに入れない（試合のスコアではない）。
     for (const ev of events)
-      if (own(score, ev.team) != null && (ev.type === "goal" || (ev.type === "penalty" && ev.scored))) score[ev.team]++;
+      if (own(score, ev.team) != null && R.engine.isGoal(ev)) score[ev.team]++;
 
     const subsActual = { [kA]: [], [kB]: [] };
     for (const sb of s.subs) {

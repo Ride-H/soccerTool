@@ -92,7 +92,7 @@
     }
     /* --- 1b) #128 減点（手動取消）— 記録/生成ゴールを removed/suppress 経路で取り消す --- */
     for (const rg of (scenario.removeGoals || [])) {
-      const hit = match.events.find(ev => ev.type === "goal" && ev.team === rg.team && Math.abs(ev.t - rg.t) <= 60);
+      const hit = match.events.find(ev => E.isGoal(ev) && ev.team === rg.team && Math.abs(ev.t - rg.t) <= 60);
       if (!hit || removed.some(r => r.ev === hit)) continue;
       removed.push({ ev: hit, reason: "手動取消（what-if・実記録は不変）", ratio: 1, manual: true });
     }
@@ -103,7 +103,7 @@
     /* --- 2) 追加ゴール（危険度増分 → 決定論ポアソン） --- */
     const added = [], ballAnchors = [], playerAnchors = [];
     const keptGoalTs = match.events
-      .filter(e => e.type === "goal" && !removed.some(r => r.ev === e))
+      .filter(e => E.isGoal(e) && !removed.some(r => r.ev === e))
       .map(e => e.t);
     // #80: 外的失点（仮説）— 追加ゴール候補の近傍(±90s)回避リストに先に含める
     const shocks = (scenario.shockGoals || []).slice().sort((x, y) => x.t - y.t);
@@ -231,7 +231,7 @@
       .sort((a, b) => a.t - b.t);
     const score = {};
     for (const k of keys) score[k] = 0;
-    for (const ev of events) if (ev.type === "goal") score[ev.team]++;
+    for (const ev of events) if (E.isGoal(ev)) score[ev.team]++;
 
     // 変更シグネチャ（キャッシュキー用・変更なしなら0）
     let sig = 0;
@@ -242,9 +242,9 @@
 
     return {
       sig, events, score,
-      removed: removed.map(r => ({ t: r.ev.t, team: r.ev.team, no: r.ev.no, min: r.ev.min, label: r.ev.label, reason: r.reason })),
+      removed: removed.map(r => ({ t: r.ev.t, team: r.ev.team, no: E.scorerOf(r.ev), min: r.ev.min, label: r.ev.label, reason: r.reason })),
       added, suppress, ballAnchors, playerAnchors, teamDelta,
-      actualScore: (() => { const s = {}; for (const k of keys) s[k] = 0; for (const ev of match.events) if (ev.type === "goal") s[ev.team]++; return s; })(),
+      actualScore: (() => { const s = {}; for (const k of keys) s[k] = 0; for (const ev of match.events) if (E.isGoal(ev)) s[ev.team]++; return s; })(),
     };
   };
 

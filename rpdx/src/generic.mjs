@@ -295,7 +295,10 @@
       for (const ph of T.phases) for (const s of Object.keys(ph.assign)) if (ph.assign[s] === no) ph.assign[s] = newNo;
       if (T.captainOrder) T.captainOrder = T.captainOrder.map(n => (n === no ? newNo : n));
       for (const s of (own(match.subsActual, team) || [])) { if (s.out === no) s.out = newNo; if (s.in === no) s.in = newNo; }
-      for (const ev of (match.events || [])) if (ev.team === team && ev.no === no) ev.no = newNo;
+      for (const ev of (match.events || [])) {
+        if (ev.team === team && ev.no === no) ev.no = newNo;
+        if (ev.type === "penalty" && ev.team === team && ev.kicker === no) ev.kicker = newNo;   // #265 PK は蹴った人を kicker に持つ
+      }
     }
     // 試合をその場で書き換えたので、控えの鍵に入る「試合の番号」を替える（#216）。前の名簿で作った控えは引かれなくなる
     if (R.engine && R.engine.renewMatchNo) R.engine.renewMatchNo(match);
