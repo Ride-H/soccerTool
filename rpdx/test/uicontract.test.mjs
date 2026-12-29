@@ -354,36 +354,80 @@ const fits = (q, { w, h, coarse = true }) => q.replace(/^@media\s*/, "").split("
   if (c === "(prefers-reduced-motion: reduce)") return false;
   throw new Error(`読めない @media の条件: ${c}`);
 }));
-// 効く値。el = { id, cls }・body = body に付いた印・insp = 選手の欄が、edit = 編集の帯が開いているか。知らない印は、当たることにせずに落とす。
-// 強さ（id・クラス・要素の数）→ 出てくる順、で決める
-const cssValue = (rules, el, prop, env, { body = [], insp = false, edit = false } = {}) => {
+// ひな形の部品。{ tag, id, cls, attrs, up = 親（外から順） }。親を見る決まりを、本物の並びで読むため
+const NODES = (() => {
+  const html = readFileSync(join(appDir, "index.template.html"), "utf8").replace(/<!--[\s\S]*?-->/g, "").replace(/^[\s\S]*?(?=<body>)/, "").replace(/<script[\s\S]*$/, "");
+  const VOID = new Set(["input", "br", "img", "hr"]), root = { tag: "html", id: "", cls: [], attrs: {}, up: [] }, all = [root], open = [root];
+  for (const m of html.matchAll(/<\/([\w-]+)\s*>|<([\w-]+)((?:\s+[^\s=>/]+(?:="[^"]*")?|\s+)*)\s*\/?>/g)) {
+    if (m[1]) { const i = open.map((x) => x.tag).lastIndexOf(m[1].toLowerCase()); if (i > 0) open.length = i; continue; }
+    const attrs = Object.fromEntries([...m[3].matchAll(/([^\s=]+)(?:="([^"]*)")?/g)].map((a) => [a[1], a[2] ?? ""]));
+    const el = { tag: m[2].toLowerCase(), id: attrs.id ?? "", cls: (attrs.class ?? "").split(/\s+/).filter(Boolean), attrs, up: [...open] };
+    all.push(el);
+    if (!VOID.has(el.tag)) open.push(el);
+  }
+  return all;
+})();
+const byId = (id) => NODES.find((x) => x.id === id);
+const inside = (id, el) => ({ tag: "button", id: "", cls: [], attrs: {}, ...el, up: [...byId(id).up, byId(id)] });   // ui.mjs が後から入れる部品
+// 1 つぶんの選び方を読む。読めない所は odd に残す
+const compound = (s) => {
+  const c = { tag: "", ids: [], cls: [], attrs: [], has: [], not: [], empty: false, busy: false, odd: "" };
+  let r = s;
+  const take = (re, f) => { r = r.replace(re, (...m) => { f(m); return ""; }); };
+  take(/:has\(([^()]*)\)/g, (m) => c.has.push(m[1])); take(/:not\(([^()]*)\)/g, (m) => c.not.push(compound(m[1])));
+  take(/::[\w-]+|:(?:hover|active|focus-visible|focus|disabled)(?![\w-])/g, () => { c.busy = true; });   // 触っている間・押せない間・飾りの部分は、ここでは見ない
+  take(/:empty(?![\w-])/g, () => { c.empty = true; }); take(/^:root(?![\w-])/, () => { c.tag = "html"; });
+  take(/\[([\w-]+)(?:="?([^"\]]*)"?)?\]/g, (m) => c.attrs.push([m[1], m[2]]));
+  take(/#([\w-]+)/g, (m) => c.ids.push(m[1])); take(/\.([\w-]+)/g, (m) => c.cls.push(m[1])); take(/^(?:\*|[a-z][\w-]*)/i, (m) => { c.tag = m[0].toLowerCase(); });
+  c.odd = r;
+  return c;
+};
+// 強さ [id の数, クラスなどの数, 要素の数]。:has と :not は、中身の強さ
+const strength = (c) => { const n = [c.ids.length, c.cls.length + c.attrs.length + (c.empty ? 1 : 0), c.tag && c.tag !== "*" ? 1 : 0]; for (const x of [...c.has.map(compound), ...c.not]) strength(x).forEach((v, i) => { n[i] += v; }); return n; };
+// 効く値。el = { id, cls } か、NODES・inside の部品。body = body に付いた印・insp = 選手の欄が、edit = 編集の帯が開いているか・shown = 開いている引き出し・empty = 中身が空の部品。
+// 当たりうるのに読めない形は、当たらないことにせずに落とす。強さ → 出てくる順、で決める
+const cssValue = (rules, el, prop, env, { body = [], insp = false, edit = false, shown = [], empty = [] } = {}) => {
+  const from = el.up ? el : el.id ? byId(el.id) : NODES.find((x) => (el.cls || []).every((k) => x.cls.includes(k)));
+  const node = { tag: "", attrs: {}, up: [byId("gl").up[1]], ...from, ...el, cls: [...new Set([...(from?.cls || []), ...(el.cls || [])])] };
+  const clsOf = (n) => [...n.cls, ...(n.tag === "body" ? body : []), ...(n.id === "inspector" && insp ? ["open"] : []), ...(n.id === "editBar" && edit ? ["open"] : []), ...(shown.includes(n.id) ? ["shown"] : [])];
+  const hit = (c, n, sel) => {
+    if ((c.tag && c.tag !== "*" && c.tag !== n.tag) || !c.ids.every((x) => x === n.id) || !c.cls.every((x) => clsOf(n).includes(x))) return false;
+    if (!c.attrs.every(([k, v]) => k in n.attrs && (v === undefined || n.attrs[k] === v)) || c.busy) return false;
+    if (c.odd) throw new Error(`読めない形: ${sel}`);
+    if (c.empty && !empty.includes(n.id)) return false;
+    if (c.not.some((x) => hit(x, n, sel))) return false;
+    return c.has.every((x) => { const k = compound(x), t = k.ids.length === 1 && byId(k.ids[0]); if (!t || n.tag !== "body") throw new Error(`読めない印: ${sel}`); return hit(k, t, sel); });
+  };
   let best = null;
   for (const r of rules) {
     const vals = r.body.split(";").map((d) => [d.slice(0, d.indexOf(":")).trim(), d.slice(d.indexOf(":") + 1).trim()]).filter(([k]) => k === prop);
     if (!vals.length || !r.media.every((q) => fits(q, env))) continue;
     for (const sel of r.sels) {
-      const parts = sel.split(/\s+/), last = parts.pop();
-      if (parts.length > 1 || last.includes(":")) continue;
-      if (parts.length) {
-        const t = parts[0];
-        if (!t.startsWith("body")) continue;
-        const open = { "#inspector.open": insp, "#editBar.open": edit };
-        const has = [...t.matchAll(/:has\(([^)]*)\)/g)].map((m) => m[1]), not = [...t.matchAll(/:not\(\.([\w-]+)\)/g)].map((m) => m[1]);
-        const rest = t.replace(/:has\([^)]*\)/g, "").replace(/:not\(\.[\w-]+\)/g, "");
-        if (rest.includes(":") || has.some((x) => !(x in open))) throw new Error(`読めない印: ${t}`);
-        if (!has.every((x) => open[x]) || not.some((x) => body.includes(x))) continue;
-        if (![...rest.matchAll(/\.([\w-]+)/g)].every((m) => body.includes(m[1]))) continue;
-      }
-      const ids = [...last.matchAll(/#([\w-]+)/g)].map((m) => m[1]), cls = [...last.matchAll(/\.([\w-]+)/g)].map((m) => m[1]);
-      if (!ids.length && !cls.length) continue;
-      if (!ids.every((x) => x === el.id) || !cls.every((x) => (el.cls || []).includes(x))) continue;
-      const v = vals[vals.length - 1][1], n = (re) => (sel.match(re) || []).length;
-      const power = [/!important/.test(v) ? 1 : 0, n(/#/g), n(/\./g), parts.length];
+      const steps = sel.replace(/\s*>\s*/g, " >").split(/\s+/).map((x) => ({ child: x.startsWith(">"), c: compound(x.replace(/^>/, "")) }));
+      const walk = (i, chain) => {   // steps[i] が chain の終わりに当たり、その前が親に当たるか
+        if (!hit(steps[i].c, chain.at(-1), sel)) return false;
+        if (!i) return true;
+        for (let k = chain.length - 1; k > 0; k--) { if (walk(i - 1, chain.slice(0, k))) return true; if (steps[i].child) return false; }
+        return false;
+      };
+      if (!walk(steps.length - 1, [...node.up, node])) continue;
+      const v = vals[vals.length - 1][1];
+      const power = [/!important/.test(v) ? 1 : 0, ...steps.map((x) => strength(x.c)).reduce((a, b) => a.map((x, i) => x + b[i]))];
       const cmp = best ? power.map((x, i) => x - best.power[i]).find((d) => d) || 0 : 0;
       if (cmp >= 0) best = { power, v: v.replace(/\s*!important/, "") };
     }
   }
   return best && best.v;
+};
+const HTML_EL = NODES[0], BODY = NODES.find((x) => x.tag === "body");
+// 値を px の数にする。sa = 端の余白・pct = 「%」のもとになる長さ。auto は字のまま
+const px = (rules, v, env, st = {}, { sa = { L: 0, R: 0, B: 0 }, pct = env.w } = {}) => {
+  assert.ok(typeof v === "string", "値がある");
+  if (v === "auto") return v;
+  const side = () => cssValue(rules, BODY, "--side", env, st) ?? cssValue(rules, HTML_EL, "--side", env, st);
+  const s = v.replace(/var\(--side\)/g, () => `(${side()})`).replace(/var\(--sa([LRB])\)/g, (_, k) => sa[k]).replace(/(\d+(?:\.\d+)?)(vw|vh|%|px)/g, (_, n, u) => `${n * { vw: env.w / 100, vh: env.h / 100, "%": pct / 100, px: 1 }[u]}`).replace(/\bcalc\(/g, "(").replace(/\bmin\(/g, "Math.min(");
+  assert.match(s, /^(?:[\d\s.()+*/,-]|Math\.min)+$/, `数にできる: ${v}`);
+  return new Function(`return ${s}`)();
 };
 const PHONE = "@media (max-width: 860px), (max-height: 460px) and (pointer: coarse)";
 const LAND = "@media (min-width: 561px) and (max-height: 460px) and (pointer: coarse)";
@@ -429,7 +473,7 @@ test("#297 横向き: 縦の画面・パソコン・タブレットでは、足�
     assert.deepEqual(hit(css, { w, h, coarse }), hit(was, { w, h, coarse }, land), `${w}×${h}・${coarse ? "指" : "マウス"}: 直す前と同じ`);
   for (const [w, h] of [...LAND_SIZES, [561, 400], [860, 430], [861, 430], [900, 430], [901, 430], [861, 460]]) {
     assert.ok(fits(PHONE, { w, h }) && fits(LAND, { w, h }), `${w}×${h}: スマホの並びと横向きの両方が当たる`);
-    assert.equal(cssValue(cssRules(css), { id: "statusband" }, "display", { w, h }), "none", `${w}×${h}: 状態の帯を出さない`);
+    assert.equal(cssValue(cssRules(css), { id: "statusband" }, "display", { w, h }), "flex", `${w}×${h}: 状態の帯を出す（中身は「推定」の札だけ）`);
     assert.equal(cssValue(cssRules(css), { id: "tlCanvas" }, "height", { w, h }), "60px", `${w}×${h}: 時間軸を低くする`);
   }
 });
@@ -441,14 +485,13 @@ test("#297 横向き: ⚙ 📈・ライブの帯・PK 戦の画面の、効く�
     const env = { w, h }, v = (id, prop, st) => cssValue(rules, { id }, prop, env, st), at = `${w}×${h}`;
     for (const id of ["viewToggle", "tlToggle"]) {
       assert.equal(v(id, "display"), "flex", `${at} ${id}: ふだんは出る`);
-      assert.equal(v(id, "display", { insp: true }), "none", `${at} ${id}: 選手の欄が開いている間は出ない`);
+      assert.equal(v(id, "display", { insp: true }), "flex", `${at} ${id}: 選手の欄が開いている間も出る`);
       assert.equal(v(id, "display", { body: ["live-on"] }), "flex", `${at} ${id}: ライブの間は出る`);
-      assert.equal(v(id, "top", { body: ["live-on"] }), "60px", `${at} ${id}: ライブの間の上の端`);
-      assert.equal(v(id, "top", { body: ["live-on"], insp: true }), "60px", `${at} ${id}: 両方が付いた形でも`);
-      assert.equal(v(id, "bottom", { body: ["live-on"] }), "auto");
+      // ⚙ は左の縦並びの 3 つ目・📈 は左下。どの形でも、タッチ端末の「96px へ逃がす」に勝つ
+      for (const st of [{ body: ["live-on"] }, { insp: true }, { body: ["live-on"], insp: true }])
+        assert.deepEqual([v(id, "top", st), v(id, "bottom", st)], id === "viewToggle" ? ["112px", "auto"] : ["auto", "calc(8px + var(--saB))"], `${at} ${id}: 右の欄が在る間の場所 ${JSON.stringify(st)}`);
     }
-    assert.equal(v("liveBar", "width"), "auto", `${at}: ライブの帯は左右いっぱい`);
-    assert.match(v("liveBar", "max-height"), /^calc\(62vh - var\(--saB\)\)$/);
+    assert.deepEqual([v("liveBar", "width"), v("liveBar", "max-height"), v("liveBar", "top")], ["var(--side)", "none", "8px"], `${at}: ライブの帯は右の端に、上から下まで`);
     assert.equal(v("speedGrp", "flex"), "0 0 auto", `${at}: 速さの 5 つを縮ませない（切れたボタンは、指で送れない）`);
     assert.equal(v("tlLegend", "flex"), "1 0 210px", `${at}: 凡例は残りの幅に置き、入らない分は横に送る`);
     assert.deepEqual([v("curveStatus", "order"), v("curveStatus", "flex")], ["1", "0 0 auto"], `${at}: 知らせの字は、凡例の後ろに 1 行で置く（細ると縦に並び、線が切れる）`);
@@ -501,19 +544,14 @@ test("#297 横向き: 編集の間だけ得点板を出さず、編集の帯は�
 test("#297 横向き: 端に付く物は全部、余白の分だけ内へ入る", () => {
   const rules = cssRules(readCss());
   const sa = { L: 62, R: 62, B: 21 };
-  const num = (v, env, on) => {
-    assert.ok(typeof v === "string", "値がある");
-    const s = v.replace(/var\(--sa([LRB])\)/g, (_, k) => (on ? sa[k] : 0)).replace(/(\d+(?:\.\d+)?)vh/g, (_, n) => (n * env.h) / 100).replace(/px|calc/g, "");
-    assert.match(s, /^[\d\s.()+-]+$/, `数にできる: ${v}`);
-    return new Function(`return ${s}`)();
-  };
+  const num = (v, env, on, st) => px(rules, v, env, st, on ? { sa } : {});
   const dock = { cls: ["dock"] };
   const EDGE = [
     [{ id: "toggleL" }, { left: 12 }], [{ id: "toggleR" }, { right: 12 }],
     [{ id: "tlToggle" }, { left: 8, bottom: 8 }], [{ id: "viewToggle" }, { right: 8, bottom: 8 }],
     [{ id: "dockL", ...dock }, { left: 8, bottom: 8 }], [{ id: "dockR", ...dock }, { right: 8, bottom: 8 }],
     [{ id: "timelineWrap" }, { left: 8, right: 8, bottom: 8 }], [{ id: "viewbar" }, { left: 8, right: 8, bottom: 56 }],
-    [{ id: "inspector" }, { left: 8, right: 8, bottom: 8 }], [{ id: "liveBar" }, { left: 8, right: 8, bottom: 8 }],
+    [{ id: "inspector" }, { left: "auto", right: 8, bottom: 8 }], [{ id: "liveBar" }, { left: "auto", right: 8, bottom: 8 }],
     [{ id: "liveBar" }, { left: 8, right: 8, bottom: 8 }, { body: ["pk-mode"] }],
     [{ id: "editBar" }, { "margin-left": 0, "margin-right": 0 }],
     [{ cls: ["modal-back"] }, { "padding-left": 16, "padding-right": 16 }],
@@ -521,7 +559,7 @@ test("#297 横向き: 端に付く物は全部、余白の分だけ内へ入る"
   for (const [w, h] of LAND_SIZES) for (const [el, sides, st] of EDGE) for (const [prop, base] of Object.entries(sides)) {
     const env = { w, h }, v = cssValue(rules, el, prop, env, st), name = `${w}×${h} ${el.id || el.cls} ${prop}`;
     assert.equal(num(v, env, false), base, `${name}: 余白が無ければ、いまと同じ場所`);
-    assert.equal(num(v, env, true), base + sa[/left/.test(prop) ? "L" : /right/.test(prop) ? "R" : "B"], `${name}: 余白の分だけ内へ`);
+    assert.equal(num(v, env, true), base === "auto" ? base : base + sa[/left/.test(prop) ? "L" : /right/.test(prop) ? "R" : "B"], `${name}: 余白の分だけ内へ`);
   }
   const env = { w: 874, h: 402 };
   const pad = cssValue(rules, { cls: ["modal-back"] }, "padding-bottom", env);
@@ -529,9 +567,161 @@ test("#297 横向き: 端に付く物は全部、余白の分だけ内へ入る"
   // 閉じた引き出しは、内へ入った分も外へ送る（送らないと、端が余白の所に見える）
   assert.equal(cssValue(rules, { id: "dockL", ...dock }, "transform", env), "translateX(calc(-100% - 12px - var(--saL)))");
   assert.equal(cssValue(rules, { id: "dockR", ...dock }, "transform", env), "translateX(calc(100% + 12px + var(--saR)))");
-  // ライブの帯は、下の余白の分だけ低くして、上の端を動かさない
-  const top = (on) => env.h - num(cssValue(rules, { id: "liveBar" }, "bottom", env), env, on) - num(cssValue(rules, { id: "liveBar" }, "max-height", env), env, on);
-  assert.ok(Math.abs(top(true) - top(false)) < 1e-9, "ライブの帯の上の端は同じ");
+  // 選手の欄とライブの帯の上の端は、余白が在っても動かさない
+  for (const id of ["inspector", "liveBar"]) assert.equal(cssValue(rules, { id }, "top", env), "8px", `${id} の上の端`);
+});
+
+// 横向きの 9 つの形。印は、画面で付くとおりに書く（PK 戦では、pk-open も付いている）
+const FORMS = { ふだん: {}, 選手の欄: { insp: true }, ライブ: { body: ["live-on"] }, 両方: { body: ["live-on"], insp: true },
+  PK戦: { body: ["live-on", "pk-open", "pk-mode"] }, "PK戦＋選手の欄": { body: ["live-on", "pk-open", "pk-mode"], insp: true },
+  編集: { body: ["edit-on"], edit: true }, "編集＋選手の欄": { body: ["edit-on"], edit: true, insp: true }, 試合中のPK: { body: ["live-on", "pk-open"] } };
+const SIDE = { 選手の欄: "insp", 両方: "live", ライブ: "live", "編集＋選手の欄": "insp", 試合中のPK: "live" };
+
+test("#297 横向き: 右の欄（選手の欄・ライブの操作）の幅と、残した幅に収める物の場所（7 つの大きさ × 9 つの形）", () => {
+  const rules = cssRules(readCss());
+  for (const [w, h] of LAND_SIZES) for (const [form, st] of Object.entries(FORMS)) for (const sa of [{ L: 0, R: 0, B: 0 }, { L: 62, R: 47, B: 21 }]) {
+    const env = { w, h }, at = `${w}×${h}・${form}・余白 ${sa.L}`;
+    const raw = (id, prop, more) => cssValue(rules, typeof id === "string" ? { id } : id, prop, env, { ...st, ...more });
+    const v = (id, prop, more) => px(rules, raw(id, prop, more), env, st, { sa });
+    const near = (got, want, what) => assert.ok(typeof got === typeof want && (got === want || Math.abs(got - want) < 1e-6), `${at}・${what}: ${got} ≠ ${want}`);
+    const side = SIDE[form] === "live" ? Math.min(420, w / 2) : SIDE[form] === "insp" ? Math.min(360, 0.46 * w) : 0;
+    near(px(rules, cssValue(rules, BODY, "--side", env, st) ?? cssValue(rules, HTML_EL, "--side", env, st), env, st), side, "--side");
+    assert.equal(cssValue(rules, HTML_EL, "--land", env, st), "1", `${at}・--land`);
+    const right = side ? 16 + side + sa.R : 8 + sa.R;   // 右の欄の手前まで
+    near(v("gl", "width"), side ? w - side - 16 - sa.R : w, "絵の幅");
+    if (!form.startsWith("PK戦")) for (const id of ["inspector", "liveBar"]) {
+      near(v(id, "width"), side, `${id} の幅`); near(v(id, "left"), "auto", `${id} の左`); near(v(id, "right"), 8 + sa.R, `${id} の右`); near(v(id, "bottom"), 8 + sa.B, `${id} の下`);
+      assert.equal(raw(id, "max-height"), "none", `${at}・${id}: 高さは上と下の端で決める`);
+      near(v(id, "top"), id === "inspector" && form.startsWith("編集") ? 91 : 8, `${id} の上`);
+    }
+    // 上の真ん中に出る物
+    const mid = side ? 22 + (w + sa.L - sa.R - side) / 2 : w / 2 + (sa.L - sa.R) / 2, room = w - side - 76 - sa.L - sa.R;
+    for (const id of ["scoreboard", "statusband", "toasts", "replayBadge"]) {
+      near(v(id, "left"), mid, `${id} の真ん中`);
+      if (side) near(v(id, "max-width"), room, `${id} の幅の上限`);
+    }
+    if (side) assert.ok(mid - room / 2 >= 60 + sa.L - 1e-6 && mid + room / 2 <= w - side - 16 - sa.R + 1e-6, `${at}・≡ の列と右の欄の間に収まる`);
+    else near(v("scoreboard", "max-width"), w - 120 - sa.L - sa.R, "得点板の幅の上限");
+    near(v("toasts", "bottom"), side ? 64 + sa.B : 178, "知らせの下の端");
+    // 時間軸・表示の帯・引き出し
+    for (const id of ["timelineWrap", "viewbar"]) { near(v(id, "left"), 8 + sa.L, `${id} の左`); near(v(id, "right"), right, `${id} の右`); }
+    near(v("dockR", "right"), right, "◫ の引き出しの右"); near(v("dockR", "width"), side ? Math.min(370, room) : Math.min(370, 0.94 * w), "◫ の引き出しの幅");
+    near(v("dockL", "width"), side ? Math.min(370, w - side - 32 - sa.L - sa.R) : Math.min(370, 0.94 * w), "≡ の引き出しの幅");
+    assert.equal(raw("dockR", "transform", { shown: ["dockR"] }), "none", `${at}・◫ の引き出しが開く`);
+    const shift = v2(raw("dockR", "transform"));
+    near(px(rules, shift, env, st, { sa, pct: 0 }), side ? 20 + side + sa.R : 12 + sa.R, "閉じた ◫ の引き出しを外へ送る幅"); assert.ok(shift.includes("100%"), `${at}・自分の幅の分も送る`);
+    assert.ok(20 + side + sa.R > right || !side, `${at}・端が見えない`);
+    // ≡ ◫ ⚙ 📈
+    const spot = (id) => ["left", "right", "top", "bottom"].map((k) => { const x = raw(id, k); return x === null ? null : px(rules, x, env, st, { sa }); });
+    if (side) {
+      const col = 8 + sa.L;
+      assert.deepEqual([spot("toggleL"), spot("toggleR"), spot("viewToggle"), spot("tlToggle")], [[col, null, 8, null], [col, "auto", 60, null], [col, "auto", 112, "auto"], [col, null, "auto", 8 + sa.B]], `${at}・左の縦並び`);
+      assert.ok(156 < h - 8 - sa.B - 44, `${at}・⚙ と 📈 が重ならない`);
+    } else if (!form.startsWith("PK戦")) assert.deepEqual([spot("toggleL"), spot("toggleR"), spot("viewToggle"), spot("tlToggle")], [[12 + sa.L, null, 14, null], [null, 12 + sa.R, 14, null], [null, 8 + sa.R, "auto", 8 + sa.B], [8 + sa.L, null, "auto", 8 + sa.B]], `${at}・4 つのすみ`);
+    for (const id of ["toggleR", "viewToggle"]) assert.equal(raw(id, "display", { shown: ["dockL"] }), side || form.startsWith("PK戦") ? "none" : "flex", `${at}・≡ の引き出しの間の ${id}`);
+    assert.equal(raw("toggleL", "display", { shown: ["dockL"] }), form.startsWith("PK戦") ? "none" : "flex", `${at}・≡ は残る（引き出しを閉じるため）`);
+    // 得点板
+    assert.equal(cssValue(rules, { id: "flagA" }, "display", env, st), side ? "none" : null, `${at}・旗`);
+    assert.equal(raw("scoreboard", "width"), "max-content", `${at}・得点板は、中身の幅まで広がる`);
+    for (const id of ["nameA", "nameB"]) assert.deepEqual(["white-space", "overflow", "text-overflow", "min-width"].map((k) => raw(id, k)), ["nowrap", "hidden", "ellipsis", "0"], `${at}・${id}: 長い名前は「…」`);
+    assert.deepEqual([cssValue(rules, { cls: ["mid"] }, "flex", env, st), cssValue(rules, { cls: ["clock"] }, "white-space", env, st), cssValue(rules, { cls: ["team"] }, "min-width", env, st)], ["0 0 auto", "nowrap", "0"], `${at}・得点と時計は縮めない`);
+    // 「推定」の札
+    assert.equal(raw("statusband", "display"), form.startsWith("PK戦") || form.startsWith("編集") ? "none" : "flex", `${at}・札`);
+    assert.deepEqual([raw("statusband", "top"), raw("sbText", "display"), raw("carrierChip", "display"), raw("estChip", "color"), raw("estChip", "font-size"), raw("calibChip", "font-size"), raw("estChip", "background"), raw("estChip", "white-space")],
+      ["52px", "none", "none", "var(--muted)", "11px", "11px", "var(--panel-solid)", "nowrap"], `${at}・札の形`);
+    // 前後: ライブの帯 60 < ライブ中の選手の欄 61 < 窓 62
+    assert.deepEqual([cssValue(rules, { cls: ["modal-back"] }, "z-index", env, st), raw("inspector", "z-index")], ["62", st.body?.includes("live-on") ? "61" : "32"], `${at}・前後の順`);
+    if (!form.startsWith("PK戦")) assert.equal(raw("liveBar", "z-index"), "60", `${at}・帯`);
+    // 選手の欄の頭
+    const head = byId("inspClose").up.at(-1);
+    assert.deepEqual(["position", "top", "background", "padding"].map((k) => raw(head, k)), ["sticky", "0", "var(--panel-solid)", "13px 50px 13px 13px"], `${at}・選手の欄の頭は、送っても残る`);
+  }
+});
+const v2 = (t) => /^translateX\((.*)\)$/.exec(t)[1];
+
+test("#297 横向き: ライブの帯の中（知らせ・保存できていない 1 行・試合中の PK の並び）", () => {
+  const rules = cssRules(readCss());
+  for (const [w, h] of LAND_SIZES) {
+    const env = { w, h }, at = `${w}×${h}`, get = (el, st, ...props) => props.map((k) => cssValue(rules, typeof el === "string" ? { id: el } : el, k, env, st));
+    const live = { body: ["live-on"] }, both = { ...live, insp: true }, match = { body: ["live-on", "pk-open"] }, pk = { body: ["live-on", "pk-open", "pk-mode"] };
+    const bad = (st) => ({ ...st, body: [...st.body, "live-unsaved"] });
+    // 知らせ
+    for (const st of [live, both, match]) assert.deepEqual(get("liveLog", st, "order", "margin", "max-height", "min-height", "overflow-y", "background", "display"), ["-2", "0", "72px", "18px", "auto", "rgb(11,15,22)", null], `${at}・知らせは頭のすぐ下・4 行まで・中を送る`);
+    for (const st of [live, both]) assert.deepEqual(get("liveLog", st, "position", "top", "z-index", "flex"), ["sticky", "0", "1", "none"], `${at}・帯を送っても残る・縮まない`);
+    assert.deepEqual(get("liveLog", match, "position", "flex"), ["static", "0 1 auto"], `${at}・試合中の PK では、高さが足りないときだけ縮む`);
+    for (const st of [live, match]) assert.equal(get("liveLog", { ...st, empty: ["liveLog"] }, "display")[0], "none", `${at}・空の知らせは、高さも間も取らない`);
+    assert.deepEqual(get("liveLog", pk, "order", "position", "max-height"), [null, null, null], `${at}・PK 戦の全画面は、いまの場所`);
+    // 保存できていない 1 行
+    const n = (id, st) => +(get(id, st, "order")[0] ?? 0);
+    for (const st of [live, both, match]) {
+      assert.deepEqual(get("liveWarn", bad(st), "display", "position", "top", "z-index", "flex", "color"), ["block", "sticky", "0", "2", "0 0 auto", "var(--crit-t)"], `${at}・保存できていない 1 行`);
+      assert.ok(n("liveWarn", bad(st)) < n("liveHead", bad(st)) && n("liveHead", bad(st)) < n("liveLog", bad(st)), `${at}・1 行 → 頭 → 知らせ`);
+      assert.equal(n("liveHold", st), n("liveHead", st), `${at}・断った保存の選択は、頭と知らせの間`);
+      assert.deepEqual([get("inspector", bad(st), "top")[0], get("inspector", st, "top")[0], get("liveWarn", st, "display")[0]], ["40px", "8px", "none"], `${at}・選手の欄は、その 1 行の下から`);
+    }
+    // 1 行の下の端: ふだん 31px・選手の欄の上の端 40px は、帯の上 8 ＋ 枠 1 ＋ 31
+    const rows = (v) => v.split(" ").map((x) => parseFloat(x));
+    for (const [st, end] of [[bad(live), 31], [bad(match), 22]]) { const [pad, line] = get("liveWarn", st, "padding", "line-height"); assert.equal(rows(pad)[0] + rows(line)[0] + rows(pad)[2], end, `${at}・1 行の高さ`); 
+      // 帯の側に上の余白が在ると、sticky の場所がその分だけ下がる（ブラウザーで見つけた。1 行が選手の欄に隠れる）
+      assert.deepEqual([get("liveBar", st, "padding-top")[0], get("liveWarn", st, "margin")[0]], ["0", "0 -12px"], `${at}・帯の上の端に付ける`); }
+    assert.equal(get("liveLog", bad(live), "top")[0], "31px", `${at}・知らせは、1 行のすぐ下に残る`);
+    for (const st of [{ body: ["live-unsaved"] }, { body: ["live-unsaved"], insp: true }, bad(pk)]) assert.equal(get("liveWarn", st, "display")[0], "none", `${at}・ライブを閉じたあとと PK 戦では出ない`);
+    assert.equal(get("inspector", { body: ["live-unsaved"], insp: true }, "top")[0], "8px", `${at}・ライブを閉じたあとの選手の欄`);
+    // チームの段は 1 段
+    const team = inside("liveTeams", { cls: ["btn"] });
+    assert.deepEqual([...get("liveTeams", live, "flex-wrap"), ...get(team, live, "display", "flex", "min-width", "text-overflow", "white-space", "min-height")], ["nowrap", "block", "1 1 0", "0", "ellipsis", "nowrap", "44px"], `${at}・チームの段`);
+    // 試合中の PK: 上から 頭 → 知らせ → チーム → （小さい欄）→ コースと ○ ✕ → そのほか
+    assert.deepEqual(get("liveBar", match, "padding", "gap"), ["4px 12px", "4px"], `${at}・試合中の PK の余白`);
+    assert.deepEqual([...get("liveHead", match, "flex", "flex-wrap", "overflow-x"), ...get("liveStart", match, "flex")], ["0 0 auto", "nowrap", "auto", "0 0 auto"], `${at}・頭は 1 段の横送り`);
+    assert.deepEqual(["liveDot", "liveClock", "livePk", "liveUndo", "liveStart", "liveExit"].map((id) => n(id, match)), [-2, -2, -1, -1, 0, 0], `${at}・頭の順`);
+    assert.deepEqual(["liveHead", "liveLog", "liveTeams", "liveSubPick", "pkPanel", "liveSetup", "liveEnd"].map((id) => n(id, match)), [-3, -2, -1, -1, -1, 0, 0], `${at}・試合中の PK の順`);
+    assert.deepEqual(["liveTeams", "liveSubPick", "liveHold"].map((id) => get(id, match, "flex")[0]), ["0 0 auto", "0 0 auto", "0 0 auto"], `${at}・押す物は縮まない`);
+    assert.deepEqual(get("pkPanel", match, "display", "flex-direction", "flex", "min-height", "overflow-y", "margin-top", "padding-top", "border-top"), ["flex", "column", "1 0 0", "144px", "auto", "0", "0", "0"], `${at}・PK の欄だけを送る`);
+    const c = (k) => NODES.find((x) => x.cls.includes(k));
+    assert.deepEqual([...get(c("pk-cols"), match, "display", "flex-direction", "flex", "order"), ...get(c("pk-pre"), match, "display"), ...get(c("pk-main"), match, "display", "order", "flex-direction")], ["flex", "column", "0 0 auto", "-1", "contents", "flex", "-1", null], `${at}・コースが先頭・○ ✕ はその右`);
+    const cell = inside("pkGrid", { tag: "div", cls: ["cell"] }), res = byId("pkOk").up.at(-1);
+    const [pad, gap, min] = [...get("pkGrid", match, "padding", "gap"), ...get(cell, match, "min-height")].map(parseFloat);
+    assert.equal(3 * min + 2 * gap + 2 * pad + 2, 144, `${at}・コースの高さ = PK の欄のいちばん低い高さ`);
+    assert.deepEqual([get(res, match, "flex-direction")[0], get("pkOk", match, "flex")[0]], ["column", "1 1 auto"], `${at}・○ ✕ は縦に`);
+    assert.deepEqual([get("liveTeams", pk, "display")[0], get(c("pk-cols"), pk, "display")[0], get("liveBar", pk, "top")[0], get("liveBar", pk, "width")[0]], ["none", "grid", "56px", "auto"], `${at}・PK 戦の全画面は変わらない`);
+  }
+});
+
+test("#297 縦・パソコン: 右の欄・保存できていない 1 行・試合中の PK の印が付いても、並びは替わらない", () => {
+  const rules = cssRules(readCss());
+  for (const env of [{ w: 390, h: 844 }, { w: 360, h: 800 }, { w: 1280, h: 800, coarse: false }, { w: 1024, h: 768 }, { w: 1280, h: 440, coarse: false }]) for (const [form, st] of Object.entries(FORMS)) {
+    const at = `${env.w}×${env.h}・${form}`, all = { ...st, body: [...(st.body || []), "live-unsaved"] };
+    assert.deepEqual([cssValue(rules, BODY, "--side", env, all), cssValue(rules, HTML_EL, "--side", env, all), cssValue(rules, HTML_EL, "--land", env, all)], [null, "0px", "0"], `${at}・--side と --land`);
+    const v = (id, prop) => cssValue(rules, { id }, prop, env, all);
+    assert.deepEqual([v("liveWarn", "display"), v("replayBadge", "left"), v("scoreboard", "left"), v("gl", "width"), v("liveLog", "order"), v("liveLog", "position"), v("liveLog", "max-height"), v("pkPanel", "display"), v("flagA", "display")],
+      ["none", "50%", "50%", "100%", null, null, null, null, null], at);
+    const coarse = env.coarse !== false, head = byId("inspClose").up.at(-1);
+    assert.deepEqual([head.cls[0], head.up.at(-1).id, cssValue(rules, head, "position", env, all), cssValue(rules, head, "margin", env, all)], ["head", "inspector", null, "0"], `${at}・頭に position が無い（× は、欄の枠から測る）`);
+    assert.deepEqual(["position", "top", "right", "width"].map((k) => v("inspClose", k)), coarse ? ["absolute", "2px", "2px", "44px"] : ["absolute", "9px", "9px", null], `${at}・× の場所`);
+  }
+});
+
+test("#297 試験の部品: 当たりうるのに読めない形は、とばさずに落とす", () => {
+  const env = { w: 844, h: 390 }, read = (sel, el = { id: "liveLog" }, st) => cssValue(cssRules(`${sel} { top: 1px }`), el, "top", env, st);
+  assert.throws(() => read("#liveLog:last-child"), /読めない形/, "終わりの「:」");
+  assert.throws(() => read(".panel:nth-child(2) .chip", { id: "estChip" }), /読めない形/, "親が body でない物");
+  assert.throws(() => read("body:has(.nai) #liveBar .hint"), /読めない印/, "2 段");
+  assert.deepEqual([read("#liveLog:hover"), read("#liveLog::before"), read("#liveBar > #liveLog"), read("body > #liveLog"), read("#liveTeams #liveLog"), read("#liveLog:empty"), read("#liveLog:empty", undefined, { empty: ["liveLog"] })], [null, null, "1px", null, null, null, "1px"]);
+});
+
+test("#297 描き直し: 絵の大きさは、前と同じなら書かない。見張りは印だけを付け、合わせるのは 1 か所", () => {
+  const src = readFileSync(join(appDir, "render3d.mjs"), "utf8"), m = /api\.resize = (\(\) => \{[\s\S]*?\n    \});/.exec(src);
+  assert.ok(m, "render3d の resize が読める");
+  const wrote = []; let W = 300, H = 150;
+  const canvas = { clientWidth: 400.4, clientHeight: 200, get width() { return W; }, set width(v) { wrote.push(v); W = v; }, get height() { return H; }, set height(v) { wrote.push(v); H = v; } };
+  const views = [], resize = new Function("canvas", "api", "gl", `return ${m[1]}`)(canvas, { dpr: 2 }, { viewport: (...a) => views.push(a) });
+  resize(); assert.deepEqual([wrote, views], [[801, 400], [[0, 0, 801, 400]]], "大きさが替われば、書く");
+  resize(); canvas.clientWidth = 400.6; resize(); assert.deepEqual([wrote.length, views.length], [2, 1], "四捨五入のあとが同じなら、書かない（書くだけで絵が消える）");
+  canvas.clientHeight = 201; resize(); assert.deepEqual(wrote.slice(2), [801, 402], "高さだけ替わっても、書く");
+  const ui = readFileSync(join(appDir, "ui.mjs"), "utf8"), watch = /new ResizeObserver\(\(\) => \{([\s\S]*?)\}\)\.observe\(\$\("#gl"\)\)/.exec(ui);
+  assert.ok(watch, "見張りが 1 つ在る"); assert.equal(ui.split("new ResizeObserver").length - 1, 1);
+  assert.doesNotMatch(watch[1], /\bfit\(|\.resize\(/, "見張りの中で描き直さない");
+  assert.match(ui, /^  const fit = \(\) => \{ renderer\.resize\(\); fitTimeline\(\); fitEditor\(\); fitPsy\(\); \};$/m, "合わせる物は 4 つ・boot の外");
 });
 
 test("画面層: 試合の出来事の知らせは、label の無い出来事でも種類と時刻で組み立てる（label があれば今までと同じ文）", () => {

@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-i4OgEZ8x9D4NE6WKqCAppHX0nHv0KECznfDR9Hza3ig=' 'sha256-FlY5/jshN1TQMvm7Tv26ri9pxu5t4g4spiUvOz/v+CM='; style-src 'unsafe-inline'; style-src-elem 'sha256-IcSK6aMQlDJdlFPxqrJ3kIlH3L9EytAdhZ++v2BI7xw='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-i4OgEZ8x9D4NE6WKqCAppHX0nHv0KECznfDR9Hza3ig=' 'sha256-ivnMPvezs/UZboyuMC1PppQeeK0cXkedCPxEvSx99NI='; style-src 'unsafe-inline'; style-src-elem 'sha256-SKcCQp2UOwNLFEfqEek6JKrsQBWIxuYWGFxWY2Sx5QQ='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <script>window.__rpdxCsp=0;document.addEventListener("securitypolicyviolation",function(e){window.__rpdxCsp++;try{console.warn("CSP",e.violatedDirective,e.blockedURI)}catch(_){}});</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RPD-X | 日本 × ブラジル 2026 — D²-Field 戦術解析</title>
@@ -39,6 +39,8 @@
   --r: 12px;
   /* 画面の端の余白（切り欠きなど）。値が入るのは、横向きのスマホだけ（ファイルの終わり） */
   --saL: 0px; --saR: 0px; --saB: 0px;
+  /* 右の欄（選手の欄・ライブの操作）の幅と、横向きのスマホの並びかの印（ui.mjs が読む）。どちらも、値が替わるのは横向きのスマホだけ（ファイルの終わり） */
+  --side: 0px; --land: 0;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { height: 100%; overflow: hidden; }
@@ -150,6 +152,7 @@ button, select, input, textarea { font-family: inherit; color: inherit; }
   padding: 5px 14px; border-radius: 99px; font-size: 11px; font-weight: 700;
 }
 #statusband .carrier { font-family: var(--mono); font-size: 10px; color: var(--gold-bright); letter-spacing: .04em; }
+#replayBadge { left: 50%; }
 
 /* ---------- ドック共通 ---------- */
 .dock {
@@ -564,6 +567,7 @@ input[type="text"]:focus, input[type="search"]:focus, textarea:focus { border-co
 /* スタンドで読む前提なので、ライブバー内の補助文字は小さくしない（実測で 9〜10px だった） */
 #liveBar .eyebrow { font-size: 12px; letter-spacing: .04em; }
 #liveLog { flex: none; min-height: 18px; font-size: 12px; line-height: 1.5; }
+#liveWarn { display: none; }   /* 出すのは、横向きのスマホだけ（ほかの並びでは、頭の「停止中」などの後ろに出る） */
 #liveSubPick { display: flex; flex-direction: column; gap: 6px; }
 #liveSubPick .hint { font-size: 12px; }
 .live-nums { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -694,7 +698,13 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
     --saL: env(safe-area-inset-left, 0px);
     --saR: env(safe-area-inset-right, 0px);
     --saB: env(safe-area-inset-bottom, 0px);
+    --land: 1;
   }
+  /* 右の欄が在る間の、欄の幅。印は、重ならない 2 つ（ライブが先。PK 戦の全画面では 0 のまま）。
+     これに合わせて動く物は、どれもこの 2 つの印の中に書く。印が無ければ、右の欄が無い形 */
+  body.live-on:not(.pk-mode) { --side: min(420px, 50vw); }
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) { --side: min(360px, 46vw); }
+
   /* 端に付く物を、余白の分だけ内へ入れる */
   #toggleL { left: calc(12px + var(--saL)); }
   #toggleR { right: calc(12px + var(--saR)); }
@@ -703,7 +713,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   #dockL, #dockR { bottom: calc(8px + var(--saB)); }
   #dockL { left: calc(8px + var(--saL)); transform: translateX(calc(-100% - 12px - var(--saL))); }
   #dockR { right: calc(8px + var(--saR)); transform: translateX(calc(100% + 12px + var(--saR))); }
-  #timelineWrap, #inspector { left: calc(8px + var(--saL)); right: calc(8px + var(--saR)); bottom: calc(8px + var(--saB)); }
+  #timelineWrap { left: calc(8px + var(--saL)); right: calc(8px + var(--saR)); bottom: calc(8px + var(--saB)); }
   #viewbar { left: calc(8px + var(--saL)); right: calc(8px + var(--saR)); bottom: calc(56px + var(--saB)); }
   /* 時間軸の頭: 速さの 5 つを縮ませない（切れた物は指で送れない）。凡例は残りの幅に置き、入らない分は横に送る（段の数は、下の行） */
   #speedGrp { flex: 0 0 auto; }
@@ -713,19 +723,115 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   #curveStatus { order: 1; flex: 0 0 auto; white-space: nowrap; letter-spacing: 0; }
   #tlLegend { display: grid; grid-template-rows: auto auto; grid-auto-flow: column; justify-content: start; }
   #editBar { margin-left: var(--saL); margin-right: var(--saR); }
-  .modal-back { padding-left: calc(16px + var(--saL)); padding-right: calc(16px + var(--saR)); padding-bottom: calc(6vh + var(--saB)); }
+  /* 窓は、ライブ中の選手の欄（61）より前 */
+  .modal-back { padding-left: calc(16px + var(--saL)); padding-right: calc(16px + var(--saR)); padding-bottom: calc(6vh + var(--saB)); z-index: 62; }
 
-  /* ライブの帯は、幅の広い機種でも左右いっぱい。上の端は、余白が在っても動かさない（⚙ 📈 の下に入れない） */
-  #liveBar {
-    left: calc(8px + var(--saL)); right: calc(8px + var(--saR)); bottom: calc(8px + var(--saB));
-    width: auto; max-height: calc(62vh - var(--saB));
+  /* 選手の欄とライブの帯は、右の端に、上から下まで。どちらも中を送る */
+  #inspector, #liveBar {
+    left: auto; right: calc(8px + var(--saR)); top: 8px; bottom: calc(8px + var(--saB));
+    width: var(--side); max-height: none;
   }
-  #liveEvents .btn { flex: 1 1 44%; }
+  body.live-on #inspector { z-index: 61; }      /* ライブ中に選んだ選手の欄は、帯（60）の前。× で帯に戻る */
+  body.edit-on #inspector { top: 91px; }        /* 編集の帯の下から（#274 で帯を下へ移すまで） */
+  /* 選手の欄の頭（番号・名前・×）は、送っても残す */
+  #inspector .head { position: sticky; top: 0; z-index: 1; margin: -13px -13px 0; padding: 13px 50px 13px 13px; background: var(--panel-solid); }
 
-  /* ⚙ 📈: ライブの間は、帯の上の端より上へ。選手の欄は画面のほとんどを覆うので、開いている間は出さない */
-  body.live-on #viewToggle, body.live-on #tlToggle,
-  body:has(#inspector.open) #viewToggle, body:has(#inspector.open) #tlToggle { bottom: auto; top: 60px; }
-  body:has(#inspector.open) #viewToggle, body:has(#inspector.open) #tlToggle { display: none; }
+  /* ピッチの絵は、残した幅に描く（描き直すのは ui.mjs の loop） */
+  body.live-on:not(.pk-mode) #gl,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #gl { width: calc(100% - var(--side) - 16px - var(--saR)); }
+
+  /* 上の真ん中に出る物。右の欄が在る間は、左の 60px（≡ ◫ ⚙ の列）と右の欄の間の真ん中 */
+  #scoreboard, #statusband, #toasts, #replayBadge { left: calc(50% + (var(--saL) - var(--saR)) / 2); }
+  #scoreboard { width: max-content; max-width: calc(100vw - 120px - var(--saL) - var(--saR)); }
+  body.live-on:not(.pk-mode) #scoreboard, body.live-on:not(.pk-mode) #statusband,
+  body.live-on:not(.pk-mode) #toasts, body.live-on:not(.pk-mode) #replayBadge,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #scoreboard, body:has(#inspector.open):not(.live-on):not(.pk-mode) #statusband,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #toasts, body:has(#inspector.open):not(.live-on):not(.pk-mode) #replayBadge {
+    left: calc(22px + (100vw + var(--saL) - var(--saR) - var(--side)) / 2);
+    max-width: calc(100vw - var(--side) - 76px - var(--saL) - var(--saR));
+  }
+  body.live-on:not(.pk-mode) #toasts,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #toasts { bottom: calc(64px + var(--saB)); }
+  /* 得点板: 長いチーム名は「…」。得点と時計は縮めない。右の欄が在る間は、旗の分を名前に回す */
+  #scoreboard .team { min-width: 0; }
+  #nameA, #nameB { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #scoreboard .mid { flex: 0 0 auto; }
+  #scoreboard .clock { white-space: nowrap; }
+  body.live-on:not(.pk-mode) #scoreboard .flag,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #scoreboard .flag { display: none; }
+
+  /* 「推定」の札: 状態の帯のうち、この 2 つだけを得点板のすぐ下に出す（事実とモデルの区別。危険度の状態と持ち手は出さない） */
+  #statusband { display: flex; top: 52px; padding: 0; gap: 4px 6px; flex-wrap: wrap; justify-content: center;
+    background: none; border: 0; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  #sbText, #carrierChip { display: none; }
+  #statusband .chip { margin: 0; padding: 1px 8px; font-size: 11px; line-height: 14px; white-space: nowrap; background: var(--panel-solid); }
+  #estChip { color: var(--muted); }
+  body:has(#editBar.open) #statusband { display: none; }
+
+  /* 時間軸・表示の帯・引き出しは、右の欄の手前まで。閉じた ◫ の引き出しは、欄の幅の分も外へ送る */
+  body.live-on:not(.pk-mode) #timelineWrap, body.live-on:not(.pk-mode) #viewbar, body.live-on:not(.pk-mode) #dockR,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #timelineWrap, body:has(#inspector.open):not(.live-on):not(.pk-mode) #viewbar,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #dockR { right: calc(16px + var(--side) + var(--saR)); }
+  body.live-on:not(.pk-mode) #dockR,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #dockR { width: min(370px, calc(100vw - var(--side) - 76px - var(--saL) - var(--saR))); }
+  body.live-on:not(.pk-mode) #dockR:not(.shown),
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #dockR:not(.shown) { transform: translateX(calc(100% + 20px + var(--side) + var(--saR))); }
+  body.live-on:not(.pk-mode) #dockL,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #dockL { width: min(370px, calc(100vw - var(--side) - 32px - var(--saL) - var(--saR))); }
+
+  /* ≡ ◫ ⚙ は左の端に縦に並べ、📈 は左下。⚙ 📈 の選び方は、タッチ端末の「96px へ逃がす」と同じ 4 つで書く（1 つでも欠けると、両方が開いた形で負ける） */
+  body.live-on:not(.pk-mode) #toggleL,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #toggleL { top: 8px; left: calc(8px + var(--saL)); }
+  body.live-on:not(.pk-mode) #toggleR,
+  body:has(#inspector.open):not(.live-on):not(.pk-mode) #toggleR { top: 60px; left: calc(8px + var(--saL)); right: auto; }
+  body.live-on #viewToggle, body:has(#inspector.open) #viewToggle { top: 112px; bottom: auto; left: calc(8px + var(--saL)); right: auto; }
+  body.live-on #tlToggle, body:has(#inspector.open) #tlToggle { top: auto; bottom: calc(8px + var(--saB)); }
+  /* ≡ の引き出しが開いている間は、その中身に重なる ◫ ⚙ を出さない */
+  body.live-on:not(.pk-mode):has(#dockL.shown) #toggleR, body.live-on:not(.pk-mode):has(#dockL.shown) #viewToggle,
+  body:has(#inspector.open):has(#dockL.shown):not(.live-on):not(.pk-mode) #toggleR,
+  body:has(#inspector.open):has(#dockL.shown):not(.live-on):not(.pk-mode) #viewToggle { display: none; }
+
+  /* ライブの帯の中。上から、保存できていない 1 行・頭・断った保存の選択・知らせ・そのほか。
+     知らせは 4 行まで（超えた分は中を送る）。帯を下へ送っても、上の端に残る */
+  #liveEvents .btn { flex: 1 1 44%; }
+  #liveTeams { flex-wrap: nowrap; }
+  #liveTeams .btn { display: block; flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body:not(.pk-mode) #liveHead, body:not(.pk-mode) #liveHold { order: -3; }
+  body:not(.pk-mode) #liveLog {
+    order: -2; margin: 0; position: sticky; top: 0; z-index: 1;
+    max-height: 72px; overflow-y: auto; background: rgb(11,15,22);
+  }
+  body:not(.pk-mode) #liveLog:empty { display: none; }
+  /* 端末に保存できていない間は、右の欄のいちばん上に 1 行。ライブ中の選手の欄は、その下から始める */
+  body.live-on.live-unsaved:not(.pk-mode) #liveBar { padding-top: 0; }   /* 上の余白は、この 1 行の中に持つ。帯の側に在ると、sticky がその分だけ下がり、選手の欄に隠れる */
+  body.live-on.live-unsaved:not(.pk-mode) #liveWarn {
+    display: block; flex: 0 0 auto; order: -4; position: sticky; top: 0; z-index: 2;
+    margin: 0 -12px; padding: 10px 12px 3px; font-size: 12px; line-height: 18px; white-space: nowrap;
+    color: var(--crit-t); background: rgb(11,15,22);
+  }
+  body.live-on.live-unsaved:not(.pk-mode) #liveLog { top: 31px; }
+  body.live-on.live-unsaved:not(.pk-mode) #inspector { top: 40px; }
+
+  /* 試合中の PK: チーム・コース・○ ✕ を、送らずに押せるように上へ集める。残りは #pkPanel の中を送る。
+     高さが足りないときに縮むのは、知らせだけ（押す物は縮めない） */
+  body.pk-open:not(.pk-mode) #liveBar { padding: 4px 12px; gap: 4px; }
+  body.live-on.live-unsaved.pk-open:not(.pk-mode) #liveWarn { padding: 4px 12px 0; }
+  body.pk-open:not(.pk-mode) #liveHead { flex: 0 0 auto; flex-wrap: nowrap; overflow-x: auto; }
+  body.pk-open:not(.pk-mode) #liveHead > * { flex: 0 0 auto; }
+  body.pk-open:not(.pk-mode) #liveDot, body.pk-open:not(.pk-mode) #liveClock { order: -2; }
+  body.pk-open:not(.pk-mode) #livePk, body.pk-open:not(.pk-mode) #liveUndo { order: -1; }   /* 閉じるボタンと取り消しが、始めから見えるように */
+  body.pk-open:not(.pk-mode) #liveHold { flex: 0 0 auto; }
+  body.pk-open:not(.pk-mode) #liveLog { position: static; flex: 0 1 auto; }
+  body.pk-open:not(.pk-mode) #liveTeams, body.pk-open:not(.pk-mode) #liveSubPick { flex: 0 0 auto; order: -1; }
+  body.pk-open:not(.pk-mode) #pkPanel {
+    display: flex !important; flex-direction: column; flex: 1 0 0; min-height: 144px; overflow-y: auto; order: -1;
+    margin-top: 0; padding-top: 0; border-top: 0;
+  }
+  body.pk-open:not(.pk-mode) .pk-cols { display: flex; flex-direction: column; flex: 0 0 auto; order: -1; }
+  body.pk-open:not(.pk-mode) .pk-main { display: flex; gap: 8px; order: -1; }
+  body.pk-open:not(.pk-mode) #pkGrid { flex: 1 1 auto; min-width: 0; margin-top: 0; gap: 3px; padding: 2px; }
+  body.pk-open:not(.pk-mode) .pk-main .pk-row { flex: 0 0 auto; flex-direction: column; flex-wrap: nowrap; align-items: stretch; margin-top: 0; }
+  body.pk-open:not(.pk-mode) .pk-main .pk-res { flex: 1 1 auto; justify-content: center; }
 
   /* PK 戦（全画面）: 左 = 蹴る前の記録（送る）／真ん中 = コース／右 = ○ と ✕。
      高さは、上と下の端で決める（100vh は、見える高さより大きいことがある） */
@@ -824,7 +930,7 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
   <button class="btn tog" id="btnEdit" aria-label="配置編集モード（edit positions）" title="停止して選手・ボール・審判の座標を編集">編集</button>
   <button class="btn" id="btnCustom" data-i18n="カスタム" aria-label="カスタム試合を開く（open custom match）">カスタム</button>
 </div>
-<div id="replayBadge" role="status" aria-live="polite" style="display:none;position:absolute;top:72px;left:50%;transform:translateX(-50%);z-index:40;background:rgba(200,169,110,.94);color:#1a1206;font-weight:800;font-size:12.5px;padding:5px 15px;border-radius:20px;letter-spacing:.12em;box-shadow:0 2px 14px rgba(0,0,0,.45)">◉ REPLAY</div>
+<div id="replayBadge" role="status" aria-live="polite" style="display:none;position:absolute;top:72px;transform:translateX(-50%);z-index:40;background:rgba(200,169,110,.94);color:#1a1206;font-weight:800;font-size:12.5px;padding:5px 15px;border-radius:20px;letter-spacing:.12em;box-shadow:0 2px 14px rgba(0,0,0,.45)">◉ REPLAY</div>
 <button class="dock-toggle" id="viewToggle" aria-label="表示コントロールの開閉（toggle view controls）" title="カメラ・表示切替">⚙</button>
 <button class="dock-toggle" id="tlToggle" aria-label="危険度タイムラインの開閉（toggle danger timeline）" title="危険度の推移">📈</button>
 
@@ -941,8 +1047,8 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
 
 <!-- インスペクタ -->
 <div id="inspector" class="panel" role="dialog" aria-label="選手インスペクタ（player inspector）">
-  <button class="close" id="inspClose" aria-label="インスペクタを閉じる（close inspector）">✕</button>
   <div class="head">
+    <button class="close" id="inspClose" aria-label="インスペクタを閉じる（close inspector）">✕</button>
     <div class="bignum" id="inspNum">10</div>
     <div>
       <div class="nm" id="inspName">—</div>
@@ -971,6 +1077,8 @@ body.pk-mode #liveSetup, body.pk-mode #liveEvents, body.pk-mode #liveSubPick { d
 
 <!-- ライブ実況（中継を見ながら数タップ・#180） -->
 <div id="liveBar" class="panel" style="display:none" role="region" aria-label="ライブ実況（live commentary）">
+  <!-- 横向きのスマホで、保存できていない間だけ出す 1 行（#297）。読み上げは #liveState が受け持つ -->
+  <div id="liveWarn" aria-hidden="true">⚠ 端末に保存できていません</div>
   <div id="liveHead">
     <span id="liveDot" aria-hidden="true"></span>
     <b id="liveClock" class="num">0:00</b>
@@ -13164,9 +13272,10 @@ window.addEventListener("error", (e) => {
     };
 
     api.resize = () => {
-      const w = canvas.clientWidth, h = canvas.clientHeight;
-      canvas.width = Math.round(w * api.dpr);
-      canvas.height = Math.round(h * api.dpr);
+      const w = Math.round(canvas.clientWidth * api.dpr), h = Math.round(canvas.clientHeight * api.dpr);
+      if (w === canvas.width && h === canvas.height) return;   // 書くだけで絵が消えるので、同じ大きさなら何もしない（#297）
+      canvas.width = w;
+      canvas.height = h;
       gl.viewport(0, 0, canvas.width, canvas.height);
     };
 
@@ -14078,7 +14187,8 @@ self.onmessage = (e) => {
     document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
   };
 
-  let renderer, tlCtx;
+  let renderer, tlCtx, fitDue = false;   // fitDue = 絵の場所の大きさが替わった印（見張りが付け、loop の頭で使う）
+  const fit = () => { renderer.resize(); fitTimeline(); fitEditor(); fitPsy(); };
   const boot = () => {
     $("#appVer") && ($("#appVer").textContent = "v" + (R.VERSION || "?"));   // バージョン表示
     // #152: 品質ティア確定（?tier= > 端末保存 > 自動判定・迷ったら軽量）— レンダラ生成前
@@ -14129,9 +14239,14 @@ self.onmessage = (e) => {
       return;
     }
     App.rosterTab = teamOrder()[1] || teamOrder()[0]; // 既定: 日本
-    const fit = () => { renderer.resize(); fitTimeline(); fitEditor(); fitPsy(); };
     window.addEventListener("resize", fit);
     fit();
+    // ピッチの絵の場所は、窓が同じでも、横向きの右の欄の開け閉めで替わる（#297）。ここでは印だけを付け、描き直すのは loop の頭
+    // （見張りの中で描き直すと、画面に出る前に絵が消える）。比べ方は renderer.resize と同じ
+    new ResizeObserver(() => {
+      const cv = $("#gl"), px = (n) => Math.round(n * renderer.dpr);
+      if (px(cv.clientWidth) !== cv.width || px(cv.clientHeight) !== cv.height) fitDue = true;
+    }).observe($("#gl"));
     buildStatic();
     applyI18n();
     if (urlq.has("t")) App.t = clamp(+urlq.get("t") || 0, 0, E.playedRange(App.match).t1);
@@ -14884,6 +14999,7 @@ self.onmessage = (e) => {
     cv.height = Math.round(54 * dpr);
     psyCtx = cv.getContext("2d");
     psyCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (psyReady()) drawPsySpark();   // 大きさを書くと線が消える。PSY を切っている間は、ほかに描き直す所が無い
   };
   const buildPsyPanel = () => {
     putMarkup($("#psyMomo"), markup`${teamOrder().map(k => markup`
@@ -14989,7 +15105,7 @@ self.onmessage = (e) => {
       if (sel.value === "__cur__") return;   // 現在の取込カスタム（何もしない）
       const m = sel.value === TPL_ID ? getTemplateMatch() : Object.hasOwn(reg, sel.value) ? reg[sel.value] : null;
       if (m && m !== App.match) {
-        if (!liveMayLeave()) { liveLog(LIVE_STAY); buildMatchSel(); $("#liveLog").scrollIntoView({ block: "nearest" }); return; }   // 選びを、いまの試合に戻す。訳は、見える所まで送る
+        if (!liveMayLeave()) { buildMatchSel(); liveRefuse(LIVE_STAY); return; }   // 選びを、いまの試合に戻す
         if (liveState.back && m === liveState.back.match) { liveExit(); return; }   // 開く前の試合なら、開く前の様子へ戻る（#208）
         setMatch(m);
         toast(`試合を切替 — ${m.meta.competition} ${m.meta.stage}`, "gold");
@@ -15452,7 +15568,8 @@ self.onmessage = (e) => {
       if (near.length) parts.push(markup`<br><span style="color:var(--muted)">${near[0].min || ""} ${near[0].label}${near[0].sim ? "〔SIM生成〕" : "〔記録〕"}</span>`);
       putMarkup(tip, markup`${parts}`, "tltip");
       tip.style.display = "block";
-      putStyle(tip, "left", cssNum(Math.min(e.clientX + 14, window.innerWidth - 320), "px"), "tltipx");
+      const edge = Math.min(window.innerWidth, $("#gl").getBoundingClientRect().right);   // 右の欄の後ろに入れない
+      putStyle(tip, "left", cssNum(Math.max(0, Math.min(e.clientX + 14, edge - 320)), "px"), "tltipx");
       putStyle(tip, "top", cssNum(e.clientY - 64, "px"), "tltipy");
     });
     cv.addEventListener("pointerup", () => { scrubbing = false; });
@@ -16091,6 +16208,17 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const el = $("#liveState"), note = " ⚠ 端末に保存できていません。閉じると、保存できていない記録は消えます";
     const base = (el.textContent || "").split(note)[0];
     el.textContent = liveState.saved === false ? base + note : base;
+    document.body.classList.toggle("live-unsaved", liveState.saved === false);   // 横向きのスマホでは、右の欄のいちばん上にも 1 行出す（#297）
+  };
+  // ライブ中に断った訳を、帯に書いて、見える所まで送る。横向きのスマホでは、選手の欄が帯の前に在る間と、
+  // 試合中の PK で文の終わりが切れている間は、画面の下の知らせでも出す（--land は app.css。向きが替わるので、毎回読む）
+  const liveRefuse = (text) => {
+    const log = $("#liveLog");
+    liveLog(text);
+    const land = getComputedStyle(document.documentElement).getPropertyValue("--land").trim() === "1";
+    const cut = pkState.open && log.scrollHeight > log.clientHeight;
+    if (land && ($("#inspector").classList.contains("open") || cut)) toast(text, "error");
+    log.scrollIntoView({ block: "nearest" });
   };
   const liveHasSaved = () => { try { return !!localStorage.getItem(LIVE_LS); } catch { return false; } };
   // 前回の続き。反映の順番（SEC-01）どおり、全体を確かめてから差し替える。失敗は握りつぶさず、
@@ -16372,7 +16500,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   /* ---- 入る前の様子を控えて戻す（#208） ----
      試合を替える入口は setMatch の 1 つ。前の試合の持ち物は、そこから呼ぶ leaveModes が必ず片付ける。
      ライブだけは、閉じたときに戻れるよう、開く前の様子を liveState.back に控える。 */
-  const LIVE_STAY = "⚠ 試合は替えていません。ライブの記録を、端末に保存できていないためです。替えるなら、先に「✕ 終了」を押してください（保存できていない記録は消えます）";
+  const LIVE_STAY = "⚠ 試合は替えていません。ライブの記録を、端末に保存できていないためです。替えるなら、先にライブの帯の「✕ 終了」を押してください（保存できていない記録は消えます）";
   // 記録が在る = 時計・出来事・交代・PK のどれかが空でない。無ければ、閉じるときに書かない（前のライブの保存を、空で上書きしない）
   const liveHasRecord = () => [liveState.session.clock, liveState.session.events, liveState.session.subs, liveState.session.pk].some((x) => (x || []).length > 0);
   // 別の試合へ替えてよいか。記録が在るのに書けないときだけ、替えない（一覧・既定に戻る・取り込みが、setMatch の前に聞く）
@@ -16720,6 +16848,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   const pkOpen = (on) => {
     pkState.open = on;
     $("#pkPanel").style.display = on ? "block" : "none";
+    document.body.classList.toggle("pk-open", on);   // 横向きのスマホの並びが見る印。いつも #pkPanel の見え方と同じにする（#297）
     $("#liveEvents").style.display = on ? "none" : "";
     // 試合中の PK は、画角だけを替えている。閉じたら、選んである画角へ戻す（全画面の分は pkExitMode が戻す）
     if (!on) { if (pkState.mode) pkExitMode(); else if (renderer) renderer.setPreset(App.camPreset); return; }
@@ -16812,7 +16941,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       if (!n) { liveLog("残す PK 戦の記録がありません"); return; }
       const doc = JSON.parse(SCN.serializeShootout(liveState.session, R.live.matchOf(liveState.session)));
       const st = pkStoreLoad();
-      if (pkHoldIfBroken(st)) { liveLog("⚠ 端末の PK の記録を読み込めないため、残せません。上の選択をしてください"); return; }
+      if (pkHoldIfBroken(st)) { liveLog("⚠ 端末の PK の記録を読み込めないため、残せません。「元のデータを書き出す」か「破棄して続ける」を選んでください"); return; }
       // 足すのは加工していない元の文字列へ。壊れた保存は書き出し済みのときだけ新しく始める
       const next = SCN.pkStoreAppend(st.broken ? "[]" : (st.raw ?? "[]"), doc);
       if (next == null) { liveLog("⚠ 記録を足せませんでした"); return; }
@@ -17025,7 +17154,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     ensureCurveFor(E.actualScenario(m), { includeGK: false }, () => {});
     if (isSim()) computeOutcome(App.scenario);
     if (ended) afterLive(ended, "ライブを終了しました" + (ended.held || !ended.record ? "" : ended.saved
-      ? "。記録は端末に在り、「🔴 ライブ」→「続きから」で戻れます" : "（端末に保存できなかった記録は、残っていません）"));
+      ? "。記録は端末に残っています。「🔴 ライブ」→「続きから」で戻れます" : "（端末に保存できなかった記録は、残っていません）"));
   };
 
   /* ------------------------------ 3D操作 ------------------------------ */
@@ -17049,7 +17178,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   // 開く入口は全部ここを通る（ボタン・?edit=1・取り込み・共有リンク・ライブを閉じたあと）。frame / hist = 続きから開く。
   // 返す値は、頼んだとおりになったか。ライブ中は開かず、訳を出す（#208）
   const setEditMode = (on, { frame = null, hist = null } = {}) => {
-    if (on && liveState.session) { liveLog("ライブ中は編集できません。「✕ 終了」で閉じると使えます"); $("#liveLog").scrollIntoView({ block: "nearest" }); return false; }
+    if (on && liveState.session) { liveRefuse("ライブ中は編集できません。「✕ 終了」で閉じると使えます"); return false; }
     if (on) {
       setPlaying(false);
       App.editFrame = frame || E.editFrameAt(App.match, activeScenario(), App.t);
@@ -17370,6 +17499,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   const govOn = !!R.quality && maxFrames === Infinity && urlq.get("gov") !== "0";  // #152
   let frameCount = 0, curveReadyAt = -1;
   const loop = (nowReal) => {
+    if (fitDue) { fitDue = false; fit(); }   // #297: 絵の場所の大きさが替わっていたら、描く前に 1 回だけ合わせる
     // #153: ショットモード（shotframes指定時）は合成クロック＝フレーム番号×16.6ms。
     // ドライバや実行環境のタイミングに依らずフレーム列が決定論になる
     // （ゲイト位相・カメラ慣性・パルス位相・HUD更新タイミングまで同一）。

@@ -1345,9 +1345,10 @@
     };
 
     api.resize = () => {
-      const w = canvas.clientWidth, h = canvas.clientHeight;
-      canvas.width = Math.round(w * api.dpr);
-      canvas.height = Math.round(h * api.dpr);
+      const w = Math.round(canvas.clientWidth * api.dpr), h = Math.round(canvas.clientHeight * api.dpr);
+      if (w === canvas.width && h === canvas.height) return;   // 書くだけで絵が消えるので、同じ大きさなら何もしない（#297）
+      canvas.width = w;
+      canvas.height = h;
       gl.viewport(0, 0, canvas.width, canvas.height);
     };
 

@@ -449,6 +449,16 @@ export const REQUIREMENTS = [
     ],
   },
   {
+    id: "UX-15", area: "ux", status: "held", issue: 297,
+    text: "横向きのスマホで選手の欄かライブを開いても、ピッチが残りの幅に見え、試合中の PK のチーム・コース・結果を送らずに押せる",
+    source: "issue#297",
+    checks: [
+      { kind: "test", file: "uicontract.test.mjs", name: "右の欄（選手の欄・ライブの操作）の幅と、残した幅に収める物の場所" },
+      { kind: "test", file: "uicontract.test.mjs", name: "ライブの帯の中（知らせ・保存できていない 1 行・試合中の PK の並び）" },
+      { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
+    ],
+  },
+  {
     id: "LIVE-05", area: "ux", status: "held",
     text: "中継に合わせて時計を操作できる（開始・一時停止・再開・時刻合わせ）",
     source: "issue#180",

@@ -58,22 +58,69 @@ function holdScene(name, box, open, after = "") {
     close: `(() => { const d = document.querySelector(${B} + " .btn.danger"); if (d) d.click(); ${after}; return "ok"; })()` };
 }
 
+// 画面の中で使う部品。覆われていないか・四角の全部が、窓と、中を送る親の枠の中に在るか
+const PARTS = `
+  const q = (s) => document.querySelector(s);
+  const at = (el, x, y) => { const t = document.elementFromPoint(x, y); return !!t && (t === el || el.contains(t)); };
+  const press = (s, why) => { const el = q(s); if (!el) return [why + "が無い"]; const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    return r.width > 0 && at(el, x, y) ? [] : [why + "が押せない（前面は " + ((document.elementFromPoint(x, y) || {}).id || (document.elementFromPoint(x, y) || {}).className || "画面の外") + "）"]; };
+  const whole = (el) => { const r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return "出ていない";
+    const box = [[0, 0, innerWidth, innerHeight, "窓"]];
+    for (let e = el.parentElement; e; e = e.parentElement) { const s = getComputedStyle(e); if (/auto|scroll|hidden/.test(s.overflowX + s.overflowY)) { const p = e.getBoundingClientRect(); box.push([p.left, p.top, p.right, p.bottom, e.id || e.className || e.tagName]); } }
+    const out = box.find(([l, t, rr, b]) => r.left < l - 0.5 || r.top < t - 0.5 || r.right > rr + 0.5 || r.bottom > b + 0.5);
+    return out ? out[4] + " の枠から出ている（上" + Math.round(r.top) + " 下" + Math.round(r.bottom) + " / 枠 " + Math.round(out[1]) + "〜" + Math.round(out[3]) + "）" : ""; };`;
+// 事実とモデルの区別の札（横向きのとき）。5 点（真ん中と、辺の真ん中から 2px 内側。角が丸いので、すみは使わない）が、どれも札に当たる
+const EST = `(() => { ${PARTS}
+  const bad = [];
+  for (const id of ["estChip", "calibChip"]) { const el = q("#" + id), r = el.getBoundingClientRect(), x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
+    const miss = [[x, y], [x, r.top + 2], [x, r.bottom - 2], [r.left + 2, y], [r.right - 2, y]].filter(([a, b]) => !at(el, a, b)).length;
+    if (r.width < 1 || miss) bad.push("「推定」の札が見えない: 「" + el.textContent + "」 5 点のうち " + (r.width < 1 ? 5 : miss)); }
+  return JSON.stringify(bad); })()`;
+
 const SCENES = [
-  { name: "分析画面（初期表示）", open: `"ok"` },
+  // est: 横向きのとき、「推定」の札 2 つが見えていることも測る（ひな形の試合は未較正なので、2 つとも出る）
+  { name: "分析画面（初期表示）", open: `"ok"`, est: true },
   // land: 幅が高さより大きいときだけ測る。縦の編集の帯は、まだ基準に届かない（#274 で直して、land を外す）
   { name: "編集の帯（横向き）", land: true, open: `document.querySelector("#btnEdit").click(), "ok"`, mustSee: ["#editSave", "#editExit"] },
   { name: "左の引き出し（設定・危険度）", open: `document.querySelector("#toggleL").click(), "ok"` },
   { name: "右の引き出し（名簿・配置）", open: `document.querySelector("#toggleR").click(), "ok"` },
   { name: "表示切替バー", open: `document.querySelector("#viewToggle").click(), "ok"`, mustSee: ["#viewbar .cam"] },
-  { name: "危険度タイムライン", open: `document.querySelector("#tlToggle").click(), "ok"`, mustSee: ["#btnPlay"] },
-  { name: "選手インスペクタ", open: `document.querySelector("#inspector").classList.add("open"), "ok"`, mustSee: ["#inspClose"] },
-  { name: "ライブ実況バー", open: `document.querySelector("#btnLive").click(), "ok"`, mustSee: ["#liveStart", "#liveUndo"] },
+  { name: "危険度タイムライン", open: `document.querySelector("#tlToggle").click(), "ok"`, mustSee: ["#btnPlay"], est: true },
+  { name: "選手インスペクタ", open: `document.querySelector("#inspector").classList.add("open"), "ok"`, mustSee: ["#inspClose"], est: true },
+  { name: "ライブ実況バー", open: `document.querySelector("#btnLive").click(), "ok"`, mustSee: ["#liveStart", "#liveUndo"], est: true },
+  // 横向きでは、右の欄が 2 つ重なる（#297）。選手の欄が前で、× を押すとライブの帯に戻る。窓は、さらに前
+  // 測るのは選手の欄の中だけ（後ろのライブの帯が覆われるのは、決めたとおり。帯は「ライブ実況バー」で測っている）
+  { name: "ライブ中に選手を選んだ形", phone: true, est: true, holdName: "右の欄", scope: "#inspector",
+    open: `(() => { document.querySelector("#btnLive").click(); document.querySelector("#liveTeams .btn").click(); document.querySelector("#liveStart").click();
+      [...document.querySelectorAll("#liveEvents button")].find((x) => x.textContent === "⚽ 得点").click();
+      document.querySelector("#plist .prow").click(); return "ok"; })()`,
+    mustSee: ["#inspClose"],
+    hold: `(() => { ${PARTS} const box = q("#inspector"); if (!box.classList.contains("open")) return JSON.stringify(["選手の欄が開いていない"]);
+      const bad = press("#inspClose", "×"); q("#inspEditBtn").scrollIntoView({ block: "nearest" }); bad.push(...press("#inspEditBtn", "「選手を編集」"), ...press("#inspClose", "送ったあとの ×")); box.scrollTop = 0; return JSON.stringify(bad); })()`,
+    close: `(() => { ${PARTS} const bad = [], m = q("#modalCustom");
+      q("#btnCustom").click(); bad.push(...press("#modalCustom .close", "「カスタム」の窓の ✕")); m.classList.remove("open"); bad.push(...press("#inspClose", "窓を閉じたあとの ×"));
+      q("#inspClose").click(); bad.push(...press("#liveUndo", "× のあとの「取消」"));
+      const n = (JSON.parse(localStorage.getItem("rpdx.live.autosave.v1") || "{}").live || { events: [] }).events.length; if (n !== 1) bad.push("記録が 1 つでない: " + n);
+      q("#liveExit").click(); localStorage.removeItem("rpdx.live.autosave.v1"); return JSON.stringify(bad); })()` },
   // 編集とライブは同時に開かない（#208）。帯が重なると、どちらかが押せなくなる
   { name: "編集を開いてからライブを開く", open: `(document.querySelector("#btnEdit").click(), document.querySelector("#btnLive").click(), "ok")`,
     mustSee: ["#liveStart", "#liveUndo"], holdName: "編集",
     hold: `JSON.stringify(document.querySelector("#editBar").classList.contains("open") ? ["ライブを開いても、編集が開いたまま"] : [])` },
   { name: "PK コース記録", open: `(document.querySelector("#btnLive").click(), document.querySelector("#livePk").click(), "ok")`,
     mustSee: ["#pkGrid", "#pkOk", "#pkNg"] },
+  // 試合中の PK は、ライブの帯の中に出る。横向きでは、知らせ・チーム・コース・○ ✕ を、送らずに押せること（#297）。縦は、送って押す並びのまま
+  { name: "試合中の PK", phone: true, holdName: "試合中の PK",
+    // 試合を始めた形で測る（始める前だけ在る名前の欄は、格子の下に送って出る物なので）
+    open: `(document.querySelector("#btnLive").click(), document.querySelector("#liveTeams .btn").click(), document.querySelector("#liveStart").click(),
+      document.querySelector("#livePk").click(), document.querySelector('#pkKind [data-pkkind="match"]').click(), "ok")`,
+    hold: `(() => { ${PARTS} const bad = [];
+      for (const s of ["#liveLog", "#liveTeams .btn", "#pkGrid", "#pkOk", "#pkNg"]) { const all = [...document.querySelectorAll(s)]; if (all.length !== (s === "#liveTeams .btn" ? 2 : 1)) bad.push(s + " の数: " + all.length);
+        for (const el of all) { const why = whole(el); if (why) bad.push("送らないと見えない: " + s + "（" + why + "）"); } }
+      return JSON.stringify(bad); })()`,
+    // 記録の種類を PK 戦へ戻す（次の画面へ持ち越さない）。戻すと全画面に入るので、閉じて、印が残らないことを見る
+    close: `(() => { document.querySelector('#pkKind [data-pkkind="shootout"]').click(); document.querySelector("#livePk").click();
+      const left = ["pk-mode", "pk-open"].filter((c) => document.body.classList.contains(c)).map((c) => "閉じても印が残る: " + c);
+      document.querySelector("#liveExit").click(); localStorage.removeItem("rpdx.live.autosave.v1"); return JSON.stringify(left); })()` },
   // 端末の保存を読み込めなかったときの選択の箱（SEC-01）。通常の起動では出ないので、読めない保存を入れてから出す。
   // 測るのは箱の中だけ（scope）。箱のまわりの画面は上の画面で測っている。覆われているかは画面全体で判定する。
   // hold: 出した直後にフォーカスが箱の中にあり、文が role="alert" であることも確かめる。
@@ -255,9 +302,11 @@ export const uiProbe = async ({ url = URL_, width = W, height = H, scene = "", t
   while (!ready && Date.now() - t0 < 40000) { await sleep(300); ready = await p.evaluate("!!(globalThis.RPDX && RPDX.app && RPDX.app.match)"); }
   await sleep(1200);
   const results = [];
+  const phone = touch && width > 560 && height <= 460;   // スマホの横向きの並び（app.css の終わりのまとまりと同じ条件）
   for (const sc of SCENES) {
     if (scene && !sc.name.includes(scene)) continue;
     if (sc.land && width <= height) continue;
+    if (sc.phone && !phone) continue;
     await p.evaluate(RESET);
     await sleep(250);
     const okOpen = await p.evaluate(`(() => { try { return ${sc.open}; } catch (e) { return "skip:" + e.message; } })()`);
@@ -266,8 +315,12 @@ export const uiProbe = async ({ url = URL_, width = W, height = H, scene = "", t
     const extra = sc.hold ? JSON.parse(await p.evaluate(sc.hold)) : [];
     await sleep(450);
     if (sc.hold) for (const m of JSON.parse(await p.evaluate(sc.hold))) if (!extra.includes(m)) extra.push(m);
-    results.push(judge(sc.name, JSON.parse(await p.evaluate(probeFor(sc.mustSee, sc.scope))), extra, sc.holdName));
-    if (sc.close) { await p.evaluate(sc.close); await sleep(200); }
+    const est = sc.est && phone ? JSON.parse(await p.evaluate(EST)) : [];
+    const one = judge(sc.name, JSON.parse(await p.evaluate(probeFor(sc.mustSee, sc.scope))), extra, sc.holdName);
+    one.findings.push(...est);
+    results.push(one);
+    // close は、片付けながら見た事（合わない所の一覧）を返してよい
+    if (sc.close) { const left = await p.evaluate(sc.close); if ((left + "").startsWith("[")) one.findings.push(...JSON.parse(left).map((m) => `${sc.holdName}: ${m}`)); await sleep(200); }
   }
   await p.dispose(); await b.close();
   return results;
