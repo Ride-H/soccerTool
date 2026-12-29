@@ -111,10 +111,16 @@
   E.eventsOf = (match, scenario) =>
     (scenario && scenario.outcome && scenario.outcome.events) || match.events;
 
+  // #265 得点に数えるか（得点と、決まった試合中の PK）と、決めた人（PK は蹴った人。選んでいなければ null）。
+  // 点を数える所は、どこもこの 2 つを通す。選手と球の動きを決める所（得点のあとのキックオフ・得点の前の保持・
+  // 接触の止め・喜び・走りの止め）は通さない: PK の球の道はライブの側が自分で作っていて、通すと動きが変わる。
+  E.isGoal = (ev) => ev.type === "goal" || (ev.type === "penalty" && !!ev.scored);
+  E.scorerOf = (ev) => (ev.type === "penalty" ? ev.kicker : ev.no) ?? null;
+
   E.scoreAt = (match, t, scenario) => {
     const s = {};
     for (const k of E.teamKeys(match)) s[k] = 0;
-    for (const ev of E.eventsOf(match, scenario)) if (ev.type === "goal" && ev.t <= t) s[ev.team]++;
+    for (const ev of E.eventsOf(match, scenario)) if (E.isGoal(ev) && ev.t <= t) s[ev.team]++;
     return s;
   };
 
@@ -992,7 +998,7 @@
     // ゴール後キックオフ窓（#51）は shot/save 等の記録窓より先に積む（forcedWinAt は
     // 先勝ちのため、後置すると終盤の shot 窓に失点側再開が奪われる）
     for (const ev of E.eventsOf(match, scenario)) {
-      if (ev.type !== "goal") continue;
+      if (ev.type !== "goal") continue;                             // 動き。PK は入れない（E.isGoal の注釈）
       // LX: 得点のあとのキックオフは、同じピリオドの中だけを探す
       const hi = LX ? spanHi(LX, ev.t) : Infinity;
       let rt = null;
@@ -1007,6 +1013,7 @@
     for (const ev of E.eventsOf(match, scenario)) {
       const lo = LX ? spanLo(LX, ev.t) : -Infinity, hi = LX ? spanHi(LX, ev.t) : Infinity;
       const te = ev.atEnd === true ? madeAt(match, ev) : ev.t;       // 幅の始まりだけ、作りの時刻から数える
+      // 動き。PK は入れない（E.isGoal の注釈）
       if (ev.type === "goal") forcedWins.push({ t0: Math.max(te - 24, lo), t1: Math.min(ev.t + 1, hi), team: ev.team });
       else if (ev.type === "shot") forcedWins.push({ t0: Math.max(te - 12, lo), t1: Math.min(ev.t + 1, hi), team: ev.team });
       else if (ev.type === "save" && ev.team) {
@@ -1025,7 +1032,7 @@
     // ゴール後の祝祭〜再開はプレー停止 — タックル/リスタートのアンカーを重ねない
     // （祝祭引力と加算されて速度上限を破るのを構成的に防ぐ）
     const goalTs = [];
-    for (const ev of E.eventsOf(match, scenario)) if (ev.type === "goal") goalTs.push(ev.t);
+    for (const ev of E.eventsOf(match, scenario)) if (ev.type === "goal") goalTs.push(ev.t);   // 動き。PK は入れない（E.isGoal の注釈）
     // 祝祭45s + キックオフ窓±2s は接触/ランダム再開を抑制（#51 — 窓境界の
     // ターンオーバーにタックルアンカーが乗ると速度上限を破る）
     const koWins = forcedWins.filter(w => w.kickoff);
@@ -1550,7 +1557,7 @@
     const key = E.cacheKey(match, scenario);
     if (celeCache.has(key)) return celeCache.get(key);
     const cs = [];
-    for (const ev of E.eventsOf(match, scenario)) if (ev.type === "goal") {
+    for (const ev of E.eventsOf(match, scenario)) if (ev.type === "goal") {   // 動き。PK は入れない（E.isGoal の注釈）
       const b = trackPosNear(match, scenario, ev.t) || { x: Math.sign(ev.t) * HALF_W, y: 0 };
       cs.push({ t: ev.t, team: ev.team, no: ev.no, gx: Math.sign(b.x || 1) * HALF_W, gy: b.y });
     }
@@ -1585,7 +1592,7 @@
     if (!wins) {
       wins = [];
       for (const ev of E.eventsOf(match, scenario)) {
-        if (ev.type === "goal") wins.push({ a: ev.t - 32, b: ev.t + 3 });
+        if (ev.type === "goal") wins.push({ a: ev.t - 32, b: ev.t + 3 });   // 動き。PK は入れない（E.isGoal の注釈）
         else if (ev.type === "shot" || ev.type === "save") wins.push({ a: ev.t - 16, b: ev.t + 2 });
       }
       if (protectCache.size > 40) protectCache.clear();

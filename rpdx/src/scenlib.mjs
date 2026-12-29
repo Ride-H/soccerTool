@@ -106,7 +106,7 @@
       const oc = scenario.actual ? null : SIM.outcome(match, scenario);
       const score = {};
       if (oc) for (const k of keys) score[k] = oc.score[k];
-      else for (const k of keys) score[k] = match.events.filter(e => e.type === "goal" && e.team === k).length;
+      else for (const k of keys) score[k] = match.events.filter(e => E.isGoal(e) && e.team === k).length;
       const pts = D.curve(match, scenario, { step: 8, includeGK: false });
       const dMean = {};
       for (const k of keys) dMean[k] = pts.reduce((a, p) => a + p.v[k], 0) / pts.length;
@@ -462,7 +462,7 @@
     const trailer = score[a] < score[b] ? a : score[b] < score[a] ? b : null;
     if (!trailer) return { trailer: null, plans: [] };
     // トリガ: 最終ビハインド区間の開始（そこから巻き返しに入るのが最も時間を使える）
-    const evs = (ocBase.events || []).filter(e => e.type === "goal");
+    const evs = (ocBase.events || []).filter(E.isGoal);
     let trig = 0, diff = 0, inBehind = false;
     for (const g of evs) {
       diff += g.team === trailer ? 1 : -1;

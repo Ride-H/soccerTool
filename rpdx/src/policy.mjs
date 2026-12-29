@@ -44,7 +44,7 @@
   const scoreMap = (match, scenario) => {
     const keys = E.teamKeys(match), oc = outcomeOf(match, scenario), s = {};
     if (oc) for (const k of keys) s[k] = oc.score[k];
-    else for (const k of keys) s[k] = match.events.filter(e => e.type === "goal" && e.team === k).length;
+    else for (const k of keys) s[k] = match.events.filter(e => E.isGoal(e) && e.team === k).length;
     return s;
   };
 

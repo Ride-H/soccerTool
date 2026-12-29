@@ -155,7 +155,7 @@
     for (const rg of list) {
       const T = match.teams[rg.team];
       if (!T) { errors.push(`[remove] 未知チーム ${rg.team}`); continue; }
-      const hit = match.events.find(ev => ev.type === "goal" && ev.team === rg.team && Math.abs(ev.t - rg.t) <= 60);
+      const hit = match.events.find(ev => E.isGoal(ev) && ev.team === rg.team && Math.abs(ev.t - rg.t) <= 60);
       if (!hit) { errors.push(`[${T.name}] 指定時刻±60秒に取消対象のゴールがありません`); continue; }
       if (used.has(hit.t)) errors.push(`[${T.name}] 同じゴールを重複して取消指定`);
       used.add(hit.t);

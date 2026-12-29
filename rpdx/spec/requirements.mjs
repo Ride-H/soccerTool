@@ -401,6 +401,7 @@ export const REQUIREMENTS = [
       { kind: "test", file: "live.test.mjs", name: "入力: イベントと交代は時刻順に保たれ" },
       { kind: "test", file: "live222.test.mjs" },
       { kind: "test", file: "live222-order.test.mjs", name: "同じ時刻の交代 2 つ（a→b・b→c）は、入れた順に当てる" },
+      { kind: "test", file: "pkgoal.test.mjs" },
     ],
     note: "取り消すのは、最後に入れた記録とは限らない。延長のある試合では「ピリオド、収めたあとの時刻」の順でいちばん後のもの（#222）",
   },
@@ -607,8 +608,12 @@ export const REQUIREMENTS = [
       { kind: "test", file: "live.test.mjs", name: "PK 戦と試合中の PK が互いの集計・順番を汚さない" },
       { kind: "test", file: "live.test.mjs", name: "試合中の PK: 危険度に効く／PK 戦は効かない" },
       { kind: "test", file: "live.test.mjs", name: "試合 ID: 入力のどの項目を変えても世界が作り直される" },
+      { kind: "test", file: "live222-ui.test.mjs", name: "試合中の PK の記録と取り消しは、作り直し → 保存 → 帯の順に 1 回ずつ" },
+      { kind: "test", file: "uimodes.test.mjs", name: "試合中の PK: 記録と取り消しで、得点板がその場で変わる" },
+      { kind: "test", file: "uimodes.test.mjs", name: "試合中の PK: キッカーと GK の一覧・見出し・集計・粒のゴール・記録が、どれも選んだチーム" },
     ],
-    note: "試合中の PK は試合時間 t を持ち同じチームに連続で与えられ得る／PK 戦は順番 n で交互。"
+    note: "決まった試合中の PK は、得点板に 1 点として入る。PK 戦の点は入らない（#265）。"
+      + "試合中の PK は試合時間 t を持ち同じチームに連続で与えられ得る／PK 戦は順番 n で交互。"
       + "調査で「試合中の PK を表す型が存在しない」ことが分かり、既存の pk は実質 PK 戦のデータだった。"
       + "実装中に試合 ID のハッシュが項目を手で並べており scored/cell が漏れる不具合（#182 と同じ型）を"
       + "踏んだため、入力をまるごとハッシュに入れるよう変えた",

@@ -1157,7 +1157,7 @@ self.onmessage = (e) => {
     g.setLineDash([]);
     // ゴールピン
     for (const ev of E.eventsOf(App.match, activeScenario())) {
-      if (ev.type !== "goal") continue;
+      if (!E.isGoal(ev)) continue;
       g.fillStyle = seriesColor(ev.team, true);
       g.beginPath(); g.arc(X(ev.t), ev.team === teamOrder()[0] ? 6 : H - 6, 2.2, 0, 7); g.fill();
     }
@@ -1437,7 +1437,7 @@ self.onmessage = (e) => {
     $("#inspThreat").textContent = c ? (c.val * 100).toFixed(0) : "—";
     const st = rosterState(team, no, App.t);
     const evs = E.eventsOf(App.match, activeScenario());
-    const goals = evs.filter(e => e.type === "goal" && e.team === team && e.no === no && e.t <= App.t).length;
+    const goals = evs.filter(e => E.isGoal(e) && e.team === team && E.scorerOf(e) === no && e.t <= App.t).length;
     const yellow = App.match.events.some(e => e.type === "yellow" && e.team === team && e.no === no && e.t <= App.t);
     putMarkup($("#inspStat"), markup`${st.label}${goals ? ` · G×${goals}` : ""}${yellow ? markup` · <span class="ycard"></span>` : EMPTY}`, "inspstat");
     // PSY（正準曲線が用意できてから — 決定論・非予測のヒューリスティック推定）
@@ -1697,7 +1697,7 @@ self.onmessage = (e) => {
   };
   $("#btnPlay").onclick = () => setPlaying(!App.playing);
   const evTimes = () => E.eventsOf(App.match, activeScenario())
-    .filter(e => ["goal", "yellow", "red", "save", "kickoff", "halftime"].includes(e.type)).map(e => e.t);
+    .filter(e => ["goal", "penalty", "yellow", "red", "save", "kickoff", "halftime"].includes(e.type)).map(e => e.t);
   $("#btnPrevEv").onclick = () => {
     const ts = evTimes().filter(t => t < App.t - 2);
     App.t = ts.length ? Math.max(...ts) : 0;
@@ -2386,6 +2386,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     liveState.lastBuilt = m;
     setMatch(m, { live: true });
     App.playing = false;              // 時刻は壁時計が決めるので、通常の再生は使わない
+    pkRefresh();                      // 開いている PK の欄に、古い集計や名前を残さない（#265）
     liveState.rebuilt = true;
   };
 
@@ -2434,8 +2435,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const show = end.atEnd && end.tied && liveState.endChoice !== "no" && !pkState.mode;
     if (!show) { clearLiveEnd(); return; }
     box.style.display = "";
-    if (box.dataset.k === (hasExtra ? "pk" : "ex")) return;   // 同じ状態なら描き直さない
-    box.dataset.k = hasExtra ? "pk" : "ex";
+    const k = `${hasExtra ? "pk" : "ex"}|${Object.values(end.score).join("-")}`;
+    if (box.dataset.k === k) return;   // 種類も点も同じなら描き直さない
+    box.dataset.k = k;
     box.replaceChildren();
     const label = document.createElement("span");
     label.className = "eyebrow";
@@ -2471,7 +2473,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   const pkGoShootout = () => {
     pkState.kind = "shootout";
     $("#liveEnd").style.display = "none";
-    if (!pkState.open) pkOpen(true); else pkEnterMode();
+    if (!pkState.open) pkOpen(true);
+    else { pkEnterMode(); pkReset(); pkState.who = ""; pkFillWho(); pkRenderTally(); }   // 種類のボタンと同じに、一覧を作り直す
     liveRenderTallySafe();
   };
   const liveRenderTallySafe = () => { try { pkRenderTally(); } catch { /* パネル未構築 */ } };
@@ -2524,7 +2527,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
         const b = document.createElement("button");
         b.className = "btn" + (liveState.team === k ? " on" : "");
         b.textContent = App.match.teams[k].name || k;
-        b.onclick = () => { liveState.team = k; liveRenderBar(); };
+        b.onclick = () => { liveState.team = k; liveRenderBar(); pkRefresh(); };
         tg.appendChild(b);
       }
       tg.dataset.built = teamsKey;
@@ -2685,31 +2688,44 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
      確率も次の 1 本の予想も出さない。保存はライブセッションに載せる（保存経路を増やさない）。 */
   const pkState = { open: false, approach: null, gkMove: null, cell: null,
     approachAt: 0, gkMoveAt: 0, kickAt: 0, scope: "kicker",
-    kind: "shootout", mode: false };   // scope: kicker|team|all ／ kind: shootout|match ／ mode: 全画面か
+    kind: "shootout", mode: false,   // scope: kicker|team|all ／ kind: shootout|match ／ mode: 全画面か
+    who: "" };                       // キッカーと GK の一覧を作ったときの、種類・チーム・本目（同じ間は、選んだ人を保つ。空にすると既定に戻る）
 
   const pkTeamKeys = () => Object.keys(liveState.session ? R.live.matchOf(liveState.session).teams : {});
+  // どちらのチームの PK か（#265）。試合中の PK は選んだチーム（選んでいなければ null。PK 戦の順番には落とさない）、PK 戦は順番のチーム
+  const pkTeam = () => (pkState.kind === "match" ? liveState.team : R.live.pkStanding(liveState.session, pkTeamKeys()).team);
 
   const pkReset = () => {
     pkState.approach = null; pkState.gkMove = null; pkState.cell = null;
     pkState.approachAt = 0; pkState.gkMoveAt = 0; pkState.kickAt = 0;
+    // 助走と GK の光だけを消す。「記録する」「見る範囲」の光は、いま選んでいる物の印なので残す
+    for (const el of document.querySelectorAll("#pkPanel [data-pkapp], #pkPanel [data-pkgk]")) el.classList.remove("on");
   };
 
   const pkFillWho = () => {
     if (!liveState.session) return;
     const m = R.live.matchOf(liveState.session);
-    const keys = pkTeamKeys();
+    const keys = pkTeamKeys(), team = pkTeam(), inMatch = pkState.kind === "match";
     const st = R.live.pkStanding(liveState.session, keys);
-    const kick = m.teams[st.team], gkTeam = m.teams[keys.find((k) => k !== st.team)];
-    const opt = (sq) => markup`${sq.map((p) => markup`<option value="${p.no}">${p.no} ${p.ja ?? ""}</option>`)}`;
-    putMarkup($("#pkKicker"), opt(kick.squad), "pkkicker");
-    putMarkup($("#pkGk"), opt(gkTeam.squad), "pkgk");
+    const kick = team ? m.teams[team].squad : [], gks = team ? m.teams[keys.find((k) => k !== team)].squad : [];
+    const none = team ? (inMatch ? "選手を選ばない" : null) : "先にチームを選んでください";   // 値が空の、先頭の 1 項目
+    const opt = (sq, first) => markup`${first ? markup`<option value="">${first}</option>` : EMPTY}${sq.map((p) => markup`<option value="${p.no}">${p.no} ${p.ja ?? ""}</option>`)}`;
+    const who = [pkState.kind, team, inMatch ? "" : st.n].join("|");
+    const [kicker, gk] = pkState.who === who ? [$("#pkKicker").value, $("#pkGk").value] : ["", ""];
+    const has = (sq, no) => sq.some((p) => String(p.no) === no);
+    pkState.who = who;
+    putMarkup($("#pkKicker"), opt(kick, none), "pkkicker");
+    putMarkup($("#pkGk"), opt(gks, team ? null : none), "pkgk");
     // GK は既定で背番号 1（居なければ先頭）
-    const gk1 = gkTeam.squad.find((p) => p.no === 1);
-    if (gk1) $("#pkGk").value = String(gk1.no);
-    // 順番の計画があれば、その本目の予定選手を選んでおく（#191）
-    const planned = R.live.pkPlanned(liveState.session, st.team, st.taken[st.team] + 1);
-    if (planned != null && kick.squad.some((p) => p.no === planned)) $("#pkKicker").value = String(planned);
+    if (has(gks, gk)) $("#pkGk").value = gk;
+    else if (has(gks, "1")) $("#pkGk").value = "1";
+    // 順番の計画があれば、その本目の予定選手を選んでおく（#191）。試合中の PK では使わない
+    const planned = inMatch ? null : R.live.pkPlanned(liveState.session, team, st.taken[team] + 1);
+    if (has(kick, kicker)) $("#pkKicker").value = kicker;
+    else if (planned != null && has(kick, String(planned))) $("#pkKicker").value = String(planned);
   };
+  // 欄が開いているときだけ、一覧と集計を作り直す
+  const pkRefresh = () => { if (pkState.open) { pkFillWho(); pkRenderTally(); } };
 
   // 蹴る順番は記録とは別に持つ。順番を変えても記録済みの本は 1 本も動かない（#191）。
   const pkRenderOrder = () => {
@@ -2739,11 +2755,10 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
 
   // 絞り込みは 1 か所で決める。格子とゴールの粒子が別々の集計を見ていると読み違える。
   const pkFilter = () => {
-    const st = R.live.pkStanding(liveState.session, pkTeamKeys());
-    if (pkState.scope === "all") return {};
-    if (pkState.scope === "team") return { team: st.team };
-    return { team: pkState.kind === "match" ? (liveState.team || st.team) : st.team,
-      kicker: +$("#pkKicker").value || null };
+    const team = pkTeam();
+    if (pkState.scope === "all" || !team) return {};
+    if (pkState.scope === "team") return { team };
+    return { team, kicker: +$("#pkKicker").value || null };
   };
 
   const pkRenderTally = () => {
@@ -2751,15 +2766,16 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const keys = pkTeamKeys();
     const st = R.live.pkStanding(liveState.session, keys);
     const m = R.live.matchOf(liveState.session);
+    const team = pkTeam(), filter = pkFilter();
     $("#pkOrder").textContent = pkState.kind === "match"
-      ? `試合中の PK · ${E.clockAt(m, R.live.tAt(liveState.session, Date.now())).disp} · ${m.teams[liveState.team || st.team]?.name ?? ""}`
-      : `${st.n} 本目 · ${m.teams[st.team]?.name ?? st.team}`;
+      ? `試合中の PK · ${E.clockAt(m, R.live.tAt(liveState.session, Date.now())).disp} · ${team ? m.teams[team]?.name ?? "" : "チームを選んでください"}`
+      : `${st.n} 本目 · ${m.teams[team]?.name ?? team}`;
     for (const el of document.querySelectorAll("#pkKind [data-pkkind]"))
       el.classList.toggle("on", el.dataset.pkkind === pkState.kind);
-    $("#pkOrderRow").style.display = pkState.kind === "match" ? "none" : "";
-    $("#pkResult").style.display = pkState.kind === "match" ? "none" : "";
+    // PK 戦だけの物（順番・決着・点）は、試合中の PK では隠す
+    for (const id of ["#pkOrderRow", "#pkOrderList", "#pkResult", "#pkScore"]) $(id).style.display = pkState.kind === "match" ? "none" : "";
     $("#pkScore").textContent = keys.map((k) => `${m.teams[k]?.name ?? k} ${st.score[k] ?? 0}`).join(" - ");
-    const t = R.live.pkTally(liveState.session, { ...pkFilter(), source: pkState.kind });
+    const t = R.live.pkTally(liveState.session, { ...filter, source: pkState.kind });
     // 各セルに「本数」を出す。割合は出さない（§6: 確率を表示しない）
     for (const el of document.querySelectorAll("#pkGrid .cell")) {
       const c = +el.dataset.cell;
@@ -2768,7 +2784,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     }
     // 母数を必ず併記する（§6）。割合には直さない。
     const all = R.live.pkTally(liveState.session, { source: "both" });
-    const label = pkState.scope === "all" ? "記録ぜんぶ" : pkState.scope === "team" ? "このチーム" : "このキッカー";
+    const label = !filter.team ? "記録ぜんぶ" : filter.kicker ? "このキッカー" : "このチーム";   // 実際に数えた範囲を書く
     const mine = t.total ? `${label} 全 ${t.total} 本（決まった ${t.scored} 本）` : `${label}の記録はまだありません`;
     $("#pkTally").textContent = `${mine} ／ 記録ぜんぶで 全 ${all.total} 本（決まった ${all.scored} 本）`;
     for (const el of document.querySelectorAll("#pkScope [data-pkscope]"))
@@ -2804,30 +2820,33 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   const pkCommit = (scored) => {
     if (!liveState.session) return;
     if (pkState.cell == null) { liveLog("コースをタップしてから ○ / ✕ を押してください"); return; }
-    const keys = pkTeamKeys();
-    const st = R.live.pkStanding(liveState.session, keys);
+    const inMatch = pkState.kind === "match";
+    if (inMatch) {   // ほかの出来事（liveAdd）と同じに断る。押したコース・助走・GK は残す（#265）
+      if (liveState.team && !App.match.teams[liveState.team]) liveState.team = null;   // 名簿差し替えで消えた
+      if (!liveState.team) { liveLog("どちらのチームの出来事か、先に選んでください"); return; }
+    }
+    const team = pkTeam();
     const common = {
       kicker: +$("#pkKicker").value || null, gk: +$("#pkGk").value || null,
       approach: pkState.approach, gkMove: pkState.gkMove, cell: pkState.cell, scored,
       approachAt: pkState.approachAt, gkMoveAt: pkState.gkMoveAt, kickAt: pkState.kickAt,
     };
     let note = `記録しました（${scored ? "○" : "✕"}）`;
-    if (pkState.kind === "match") {
+    if (inMatch) {
       // 試合中の PK は試合時間を持ち、得点・シュートと同列に試合の記録へ入る。
       // チームは順番ではなく「いま選んでいるチーム」（同じチームに連続で与えられ得る）。
-      const team = liveState.team || st.team;
       // 試合時刻はライブの時計を正とする（App.t は分析側のスクラブでも動くため）
       const t = R.live.tAt(liveState.session, Date.now()), before = liveState.session;
       liveState.session = R.live.withPenalty(before, { ...common, t, team });
       note = liveNoteAdd(before, liveState.session);
     } else {
-      liveState.session = R.live.withPk(liveState.session, { ...common, team: st.team });
+      liveState.session = R.live.withPk(liveState.session, { ...common, team });
     }
     // 「蹴る何秒前に GK が動いたか」は記録から後で出せる（結果だけでは残らない情報）
     const lead = pkState.gkMoveAt && pkState.kickAt ? ((pkState.kickAt - pkState.gkMoveAt) / 1000).toFixed(1) : null;
     pkReset();
-    liveSave();
-    pkFillWho(); pkRenderTally();
+    if (inMatch) { liveRebuild(); liveSave(); liveRenderBar(); }   // 得点板に入るので、ほかの出来事と同じに試合を作り直す（#265）
+    else { liveSave(); pkFillWho(); pkRenderTally(); }             // PK 戦は、試合の世界に入らない
     liveLog(`${note}${lead ? ` — GK は蹴る ${lead} 秒前に動いた` : ""}`);
   };
 
@@ -2893,13 +2912,13 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   // 見ているゴールは、記録している側が攻める方向で決める。
   const pkFieldOf = () => {
     if (!pkState.open || !liveState.session) return null;
-    const keys = pkTeamKeys();
-    const st = R.live.pkStanding(liveState.session, keys);
+    const team = pkTeam();
+    if (!team) return null;   // どちらのゴールか決まらない
     const t = R.live.pkTally(liveState.session, { ...pkFilter(), source: pkState.kind });
     if (!t.total) return null;
     const m = R.live.matchOf(liveState.session);
     const half = E.halfOf(m, App.t);
-    const dir = m.dir[st.team][half === 1 ? "h1" : "h2"];
+    const dir = m.dir[team][half === 1 ? "h1" : "h2"];
     return { gx: dir * 52.5, cells: t.cells, total: t.total, scored: t.scored,
       cols: R.live.PK_COLS, rows: R.live.PK_ROWS, gw: R.live.PK_GOAL_W, gh: R.live.PK_GOAL_H };
   };
@@ -2953,8 +2972,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     $("#liveEvents").style.display = on ? "none" : "";
     // 試合中の PK は、画角だけを替えている。閉じたら、選んである画角へ戻す（全画面の分は pkExitMode が戻す）
     if (!on) { if (pkState.mode) pkExitMode(); else if (renderer) renderer.setPreset(App.camPreset); return; }
+    pkState.who = "";
     pkBuildGrid(); pkReset(); pkFillWho(); pkRenderTally();
-    for (const el of document.querySelectorAll("#pkPanel .pk-b, #pkPanel .pk-res")) el.classList.remove("on");
     // PK 戦のときだけ全画面。試合中の PK は試合を見ながら記録するので分析画面のまま。
     if (pkState.kind === "shootout") pkEnterMode();
     else if (renderer) renderer.setPreset("pk");
@@ -2966,7 +2985,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     $("#pkUndo").onclick = () => {
       const before = liveState.session, inMatch = pkState.kind === "match";
       liveState.session = inMatch ? R.live.undo(before) : R.live.undoPk(before);
-      liveSave(); pkFillWho(); pkRenderTally();
+      if (inMatch) { liveRebuild(); liveSave(); liveRenderBar(); } else { liveSave(); pkFillWho(); pkRenderTally(); }
       // PK 戦の記録は試合の時刻を持たないので、時刻は出さない
       liveLog(inMatch ? liveNoteUndo(before, liveState.session) : (before.pk || []).length ? "直前の PK 記録を取り消しました" : "取り消す記録がありません");
     };
@@ -3001,7 +3020,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       el.onclick = () => {
         pkState.kind = el.dataset.pkkind;
         if (pkState.kind === "shootout") pkEnterMode(); else pkExitMode();
-        pkReset(); pkFillWho(); pkRenderTally();
+        pkReset(); pkState.who = ""; pkFillWho(); pkRenderTally();
       };
     // #198: 書き出しの機構は既存と同じ（Blob で落とす）。増やすのは文書の種類だけ。
     // #181「保存の仕組みは既にある。新しい保存機構を足してはいけない」に従う。
@@ -3028,7 +3047,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
         // 記録だけを差し替える（試合・イベント・交代には触らない）
         liveState.session = { ...liveState.session, pk: r.shootout.kicks.map((k) => ({ ...k })),
           ...(Object.keys(r.shootout.order).length ? { pkOrder: r.shootout.order } : {}) };
-        liveSave(); pkFillWho(); pkRenderTally();
+        liveSave(); pkState.who = ""; pkFillWho(); pkRenderTally();
         const names = Object.values(r.shootout.teams).map((t) => t.name).join(" vs ");
         liveLog(`PK 戦を読み込みました（${r.shootout.kicks.length} 本・${names}）`);
       };

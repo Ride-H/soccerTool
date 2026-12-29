@@ -89,7 +89,7 @@
     for (const k of keys) out[k] = 0;
     for (const ev of E.eventsOf(match, scenario)) {
       if (ev.t > t) break;
-      const w = P.M_EV[ev.type];
+      const w = E.isGoal(ev) ? P.M_EV.goal : P.M_EV[ev.type];
       if (!w || !ev.team) continue;
       const decay = Math.exp(-(t - ev.t) / P.M_TAU);
       for (const k of keys) out[k] += (w[dispSign(ev, k)] || 0) * shockW(ev) * decay;
@@ -156,7 +156,7 @@
 
   /* ---------------- ビハインド累積時間（分・イベント走査） ---------------- */
   const trailingMins = (match, scenario, team, from, t) => {
-    const goals = E.eventsOf(match, scenario).filter(e => e.type === "goal" && e.t <= t);
+    const goals = E.eventsOf(match, scenario).filter(e => E.isGoal(e) && e.t <= t);
     let diff = 0, acc = 0, seg0 = from;
     const keys = E.teamKeys(match);
     const opp = keys.find(k => k !== team);
@@ -202,7 +202,7 @@
       if (ev.t > te) break;
       if (ev.type === "yellow" && ev.team === team && ev.no === no)
         mf += P.MF_YELLOW * Math.exp(-(te - ev.t) / 900);
-      if (ev.type === "goal" && ev.team !== team && ev.t >= pr.from)
+      if (E.isGoal(ev) && ev.team !== team && ev.t >= pr.from)
         mf += P.MF_CONCEDE * shockW(ev) * Math.exp(-(te - ev.t) / 1200);
     }
     mf += P.MF_TRAIL * N.smooth(clamp(trailingMins(match, scenario, team, pr.from, te) / 30));
@@ -212,11 +212,11 @@
     let imp = 0;
     for (const ev of evs) {
       if (ev.t > te) break;
-      const w = P.AR_EV[ev.type];
+      const w = E.isGoal(ev) ? P.AR_EV.goal : P.AR_EV[ev.type];
       if (!w || !ev.team) continue;
       const decay = Math.exp(-(te - ev.t) / P.AR_TAU);
       let a = w[dispSign(ev, team)] || 0;
-      if (ev.type === "goal" && ev.team === team && ev.no === no) a = w.scorer;
+      if (E.isGoal(ev) && ev.team === team && E.scorerOf(ev) === no) a = w.scorer;
       if (ev.type === "yellow" && ev.team === team && ev.no === no) a = w.carded;
       imp += a * shockW(ev) * decay;
     }
