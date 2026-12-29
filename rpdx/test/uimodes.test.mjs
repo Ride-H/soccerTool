@@ -20,7 +20,7 @@ const VOID = new Set(["input", "br", "img", "hr", "meta", "link"]);
 const unesc = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
 const camel = (s) => s.replace(/-(\w)/g, (_, c) => c.toUpperCase());
 const makeDom = () => {
-  const doc = { active: null, phone: false, sent: [] };   // sent = 見える所へ送った部品と、そのときの文
+  const doc = { active: null, phone: false, sent: [], glWidth: 300, logText: 18 };   // sent = 見える所へ送った部品と、そのときの文・glWidth = 絵の場所の幅・logText = 帯の知らせの、中身の高さ
   // 選択子: タグ・#id・.class・[属性]・[属性=値] と、その組み合わせ・子孫・コンマ
   const parts = (sel) => sel.split(",").map((x) => x.trim().match(/(?:\[[^\]]*\]|[^\s[])+/g).map((c) => {
     const t = /^[a-z][\w-]*/i.exec(c), out = { tag: t && t[0].toLowerCase(), cls: [], attr: [] };
@@ -101,7 +101,8 @@ const makeDom = () => {
     focus() { if (this.seen && !this.disabled && (this.tabIndex != null || ["button", "input", "select", "textarea"].includes(this.tag))) doc.active = this; }
     click() { if (this.disabled) return; const e = { target: this, stopPropagation() {}, preventDefault() {} }; if (this.onclick) this.onclick(e); for (const f of this.on.click || []) f(e); }
     scrollIntoView(o) { doc.sent.push([this.id, o, this.textContent, doc.root.querySelector("#matchSel").value]); }
-    getContext() { return noopCtx; } setPointerCapture() {} get clientWidth() { return 300; } get clientHeight() { return 200; }
+    getContext() { return noopCtx; } setPointerCapture() {} get clientWidth() { return this.id === "gl" ? doc.glWidth : 300; }
+    get clientHeight() { return this.id === "liveLog" ? 18 : 200; } get scrollHeight() { return this.id === "liveLog" ? doc.logText : 200; }
   }
   doc.root = new El("html"); doc.body = new El("body"); doc.root.append(doc.body); doc.body.innerHTML = HTML; doc.El = El;
   return doc;
@@ -116,20 +117,20 @@ const PROBE = `
     get rosterEdit() { return rosterEdit; }, set rosterEdit(v) { rosterEdit = v; }, set lastInspect(v) { lastInspect = v; } };
 })();`;
 const boot = (src, { search = "?play=0", store = new Map(), phone = false } = {}) => {
-  const dom = makeDom(), cams = [], timers = [], win = {}, b = { dom, cams, store, fail: "", breakBuild: 0, frames: 0 };
+  const dom = makeDom(), cams = [], timers = [], win = {}, b = { dom, cams, store, fail: "", breakBuild: 0, frames: 0, fits: 0, land: " 0", watch: [] };   // land = 効く値の --land（頭に空白が付いて返るブラウザーに合わせる）・watch = 大きさの見張り
   let drawn = null;
   dom.phone = phone;
   const $ = (s) => dom.root.querySelector(s);
   const document = { body: dom.body, documentElement: dom.root, readyState: "complete", title: "", querySelector: $, querySelectorAll: (s) => dom.root.querySelectorAll(s), getElementById: (id) => $("#" + id),
     createElement: (t) => new dom.El(t), addEventListener() {}, get activeElement() { if (dom.active && !dom.active.seen) dom.active = null; return dom.active ?? dom.body; } };
-  const renderer = { editMode: false, resize() {}, setPreset: (n) => cams.push(n), replayCam: () => cams.push("replay"), pick: () => ({ moved: 0 }), groundAt: () => null,
+  const renderer = { editMode: false, dpr: 1, resize() { b.fits++; const cv = $("#gl"); cv.width = cv.clientWidth; cv.height = cv.clientHeight; }, setPreset: (n) => cams.push(n), replayCam: () => cams.push("replay"), pick: () => ({ moved: 0 }), groundAt: () => null,
     // 本物と同じに、いまの試合のチームから、出ている選手の服の色を読む（別の試合の選手が混ざると、ここで止まる）
     frame: (_now, _dt, { state }) => { for (const q of state.players) void drawn.teams[q.team].kit.shirt; b.frames++; },
     setMatch: (m) => { drawn = m; if (b.breakBuild > 0) { b.breakBuild--; throw new Error("作り直しが止まった"); } } };
   const zero = (m) => Object.fromEntries(m.teamOrder.map((k) => [k, { total: 0, status: "OK", mods: Object.fromEntries(RPDX.danger.MODULES.map((x) => [x, 0])), contrib: [] }]));
   const R = { ...RPDX, render3d: { create: (_canvas, m) => { drawn = m; return renderer; } },
     danger: { ...RPDX.danger, curveAsync: (m, sc, o, p, done) => done([{ t: 0, v: {} }, { t: 8, v: {} }]), indexSmooth: zero, fieldAt: () => null, zoneField: () => null, seqAccumAt: () => null },
-    psy: { ...RPDX.psy, teamAt: (m) => Object.fromEntries(m.teamOrder.map((k) => [k, { momentum: 0, cn: 0, ar: 0, mf: 0, hrv: 0 }])), playerAt: () => null, decisionAt: () => null, momentumCurve: () => [] },
+    psy: { ...RPDX.psy, teamAt: (m) => Object.fromEntries(m.teamOrder.map((k) => [k, { momentum: 0, cn: 0, ar: 0, mf: 0, hrv: 0 }])), playerAt: () => null, decisionAt: () => null, momentumCurve: (m) => [0, 600].map((t) => ({ t, v: Object.fromEntries(m.teamOrder.map((k) => [k, 0])) })) },
     physio: { ...RPDX.physio, summaryAsync() {} }, tactics: { ...RPDX.tactics, frameAnalysis: () => ({ suggestions: [] }), phaseStrip: () => [] },
     opponent: { ...RPDX.opponent, htSaturation: () => ({ meanSat: 0, backlog: 0, shareEff: 0 }) },
     sim: { ...RPDX.sim, attach: (m, sc) => (sc.outcome = { sig: 0, score: { ...m.meta.score }, actualScore: { ...m.meta.score }, added: [], removed: [], teamDelta: Object.fromEntries(m.teamOrder.map((k) => [k, { deltaPct: 0 }])) }) } };
@@ -137,6 +138,7 @@ const boot = (src, { search = "?play=0", store = new Map(), phone = false } = {}
   class FileReader { readAsText(f) { const end = () => { this.result = f.text; this.onload(); }; b.reads ? b.reads.push(end) : end(); } }   // b.reads = [] を置くと、読み終わりを待たせる
   const env = { globalThis: { RPDX: R }, document, localStorage, FileReader, location: { search, protocol: "file:" }, performance: { now: () => wall }, CSS: { escape: String }, console: { ...console, warn() {} },
     window: Object.assign(win, { devicePixelRatio: 1, innerWidth: phone ? 390 : 1280, matchMedia: () => ({ matches: false }), addEventListener() {} }), MutationObserver: class { observe() {} },
+    getComputedStyle: (el) => ({ getPropertyValue: (k) => (el === dom.root && k === "--land" ? b.land : "") }), ResizeObserver: class { constructor(f) { this.f = f; } observe(el) { b.watch.push({ el, ring: () => this.f([], this) }); } },
     setTimeout: (f) => timers.push(f), clearTimeout: () => {}, requestAnimationFrame: (f) => { b.next = f; } };
   const at = src.lastIndexOf("})();");
   assert.ok(at > 0 && at > src.length - 10, "ui.mjs の終わりの形");
@@ -171,9 +173,9 @@ const BRA = "wc2026-r32-bra-jpn", ARG = "wc2026-r16-arg-egy", FIN = "wc2026-fina
 
 /* ------------------------------ 確かめ（ui.mjs の文を受け取り、合わない所の一覧を返す） ------------------------------ */
 const PINS = JSON.parse(readFileSync(join(here, "uimodes.pins.json"), "utf8"));
-const STAY = "⚠ 試合は替えていません。ライブの記録を、端末に保存できていないためです。替えるなら、先に「✕ 終了」を押してください（保存できていない記録は消えます）";
+const STAY = "⚠ 試合は替えていません。ライブの記録を、端末に保存できていないためです。替えるなら、先にライブの帯の「✕ 終了」を押してください（保存できていない記録は消えます）";
 const WARN = "⚠ 端末に保存できていません。閉じると、保存できていない記録は消えます";
-const ENDED = "ライブを終了しました", KEPT = "。記録は端末に在り、「🔴 ライブ」→「続きから」で戻れます", HELD = "。保存されていたデータは、端末に残っています。ライブを開くと選べます", MISSED = "（いま入れた記録は、残っていません）";
+const ENDED = "ライブを終了しました", KEPT = "。記録は端末に残っています。「🔴 ライブ」→「続きから」で戻れます", HELD = "。保存されていたデータは、端末に残っています。ライブを開くと選べます", MISSED = "（いま入れた記録は、残っていません）";
 const LOST = "（端末に保存できなかった記録は、残っていません）", RESUME = "（記録は「続きから」で戻せます）";
 const NO_EDIT = "ライブ中は編集できません。「✕ 終了」で閉じると使えます";
 const names = (m) => m.teamOrder.map((k) => m.teams[k].name).join(" × ");
@@ -521,6 +523,10 @@ Object.assign(CHECKS, {
     b = boot(src); const a = b.App.match.teamOrder[0]; b.press(b.all("#rosterTabs button")[0]); openEdit(b, a, 9); b.press(b.$('#plist [data-no="9"] .redit')); b.$("#redName").value = "新しい名"; b.press("#redSave");
     K.ok(shutForm(b), "名簿の ✎ で閉じる"); K.eq(b.App.match.teams[a].squad.find((q) => q.no === 9).ja, "新しい名", "名簿の名前");
     openEdit(b, a, 9); b.press("#edApply"); K.eq(b.App.scenario?.nameOverrides?.[a]?.[9] ?? null, null, "古い名前が、上書きで入らない");
+    // 欄を開いたまま、ライブを開く・閉じる（#266 の受け入れ条件 4）
+    b = fresh(); type(b, "#edName", "書きかけ"); b.press("#btnLive"); K.ok(shutForm(b), "ライブを開くと閉じる"); note(b, name);
+    b.press("#liveExit"); K.ok(shutForm(b), "ライブを閉じても、前の選手の欄は出ない"); note(b, null);
+    b = recorded(src); b.press("#btnLive"); { const k = b.App.match.teamOrder[0]; openEdit(b, k, b.App.match.teams[k].squad[0].no); } K.ok(b.shown("#inspEditForm"), "ライブ中に開く"); b.press("#liveExit"); K.ok(shutForm(b), "ライブ中に開いた欄も、閉じると残らない");
     return K.bad;
   },
   // 14 守り: 欄を閉じずに、試合・仮定・選手だけを替えて押す
@@ -628,6 +634,84 @@ Object.assign(CHECKS, {
     return K.bad;
   },
 });
+// 横向きのスマホの、右の欄（#297）
+Object.assign(CHECKS, {
+  // 20 並びが見る印: pk-open は、いつも #pkPanel の見え方と同じ・live-unsaved は、書けていない間だけ
+  marks(src) {
+    const K = col(), has = (b, c) => b.document.body.classList.contains(c);
+    const pk = (b, want, what) => K.eq([has(b, "pk-open"), b.$("#pkPanel").style.display !== "none"], [want, want], `pk-open・${what}`);
+    for (const kind of ["match", "shootout"]) {
+      const open = () => { const b = recorded(src); pk(b, false, "始め"); b.press("#btnLive"); b.p.pkState.kind = kind; b.press("#livePk"); pk(b, true, `${kind} を開く`); return b; };
+      let b = open(); b.press("#livePk"); pk(b, false, `${kind} を閉じる`);
+      b = open(); b.press("#liveExit"); pk(b, false, `${kind}・✕ 終了`);
+      b = open(); b.list(ARG); pk(b, false, `${kind}・試合を替える`);
+    }
+    const b = recorded(src), un = (want, what) => K.eq(has(b, "live-unsaved"), want, `live-unsaved・${what}`);
+    un(false, "始め"); b.press("#btnLive"); b.press("#liveStart"); b.goal(); un(false, "書けている");
+    b.fail = "set"; b.goal(1); un(true, "書けない"); b.fail = ""; b.goal(); un(false, "また書けた");
+    b.fail = "set"; b.goal(); b.press("#liveExit"); b.fail = ""; b.press("#btnLive"); un(false, "書けないまま閉じて、開き直す");
+    return K.bad;
+  },
+  // 21 絵の場所の大きさが替わったら、次の 1 コマの頭で 1 回だけ合わせる
+  fit(src) {
+    const K = col(), b = recorded(src), [w] = b.watch, order = [];
+    K.eq([b.watch.length, w?.el.id, b.fits], [1, "gl", 1], "見張るのは #gl だけ・起動で 1 回");
+    if (!w) return K.bad;
+    const { resize, frame } = b.renderer; b.renderer.resize = () => { order.push("fit"); resize(); }; b.renderer.frame = (...a) => { order.push("描く"); frame(...a); };
+    w.ring(); K.eq([b.step(), b.fits], ["描けた", 1], "同じ大きさで鳴っても、合わせない");
+    b.dom.glWidth = 180; w.ring(); w.ring(); K.eq(b.fits, 1, "見張りの中では、合わせない"); order.length = 0;
+    K.eq([b.step(), b.step(), b.fits, order], ["描けた", "描けた", 2, ["fit", "描く", "描く"]], "描く前に 1 回だけ・コマが続く");
+    return K.bad;
+  },
+  // 22 断る訳: 横向きのスマホで、帯の知らせが読めない形のときだけ、画面の下の知らせにも出す
+  refuse(src) {
+    const K = col();
+    for (const [way, text, go] of [["編集", NO_EDIT, (b) => b.press("#btnEdit")], ["一覧", STAY, (b) => b.list(ARG)]]) {
+      const at = (land, o, want, what) => {
+        const b = o.b ?? recorded(src); b.land = land;
+        if (!o.b) { b.press("#btnLive"); b.press("#liveStart"); b.fail = "set"; b.goal(); }
+        if (o.pk) { b.p.pkState.kind = "match"; b.press("#livePk"); }
+        if (o.insp) { const k = b.App.match.teamOrder[0]; b.p.selectPlayer(k, b.App.match.teams[k].squad[0].no); }
+        b.dom.logText = o.cut ? 54 : 18; b.toasts(); go(b);
+        const t = b.toasts(); K.eq([b.log(), t, t.length ? b.kinds : []], [text, want ? [text] : [], want ? ["error"] : []], `${way}・${what}`);
+        return b;
+      };
+      at(" 1", { insp: true }, true, "選手の欄が前に在る");
+      at("1", { insp: true }, true, "空白の無い値");
+      at(" 1", {}, false, "帯の知らせが見えている");
+      at(" 1", { pk: true, cut: true }, true, "試合中の PK で、文の終わりが切れている");
+      at(" 1", { pk: true }, false, "試合中の PK で、切れていない");
+      at(" 1", { cut: true }, false, "ふだんの帯は、中を送って読む");
+      const b = at(" 0", { insp: true }, false, "縦とパソコン・選手の欄");
+      at(" 0", { pk: true, cut: true }, false, "縦とパソコン・試合中の PK");
+      at(" 1", { b }, true, "同じ画面で、縦から横へ回したあと");
+    }
+    return K.bad;
+  },
+  // 23 PSY の線: 絵の場所の大きさを書くと線が消えるので、合わせたあとに描き直す（PSY を切った形で見る。入れてあると、コマの中でも描くので、見分けられない）
+  psy(src) {
+    const K = col(), b = recorded(src), cv = b.$("#psySpark"); let sized = 0, lines = 0, on = 0;
+    // 本物と同じに、幅を書くと、描いた物が消える。線 = 点をつないで引いた、モメンタムの曲線（ほかの線より少し薄い 0.9 で引く）
+    const ctx = { globalAlpha: 1, beginPath() { on = 0; }, lineTo() { on++; }, stroke() { if (on && this.globalAlpha === 0.9) lines++; } };
+    for (const k of ["setTransform", "clearRect", "fillRect", "moveTo", "setLineDash", "arc", "fill"]) ctx[k] = () => {};
+    Object.defineProperty(cv, "width", { set() { sized++; lines = 0; } }); cv.getContext = () => ctx;
+    const turn = (w) => { b.dom.glWidth = w; b.watch[0].ring(); return b.step(); };
+    b.App.options.psy = false;
+    K.eq([turn(180), sized, lines], ["描けた", 1, 2], "PSY を切った形で、大きさを替えて 1 コマ: 2 チームの線が在る");
+    K.eq([b.step(), sized, lines], ["描けた", 1, 2], "次のコマでは、合わせも描きもしない");
+    b.p.curveStore.clear(); K.eq([turn(300), sized, lines], ["描けた", 2, 0], "曲線の計算がまだの間は、描かずに、コマが続く");
+    return K.bad;
+  },
+  // 24 時間軸の吹き出し: 左の端は、ピッチの絵の右の端から 320px 手前まで（右の欄の後ろに入れない）・画面の左へは出ない
+  tip(src) {
+    const K = col(), b = recorded(src), gl = b.$("#gl");
+    const left = (right, clientX) => { gl.getBoundingClientRect = () => ({ left: 0, top: 0, right, width: right, height: 200 }); for (const f of b.$("#tlCanvas").on.pointermove) f({ clientX, clientY: 500 }); return [b.$("#tlTip").style.display, b.$("#tlTip").style.left]; };
+    K.eq([left(1280, 100), left(1280, 1200)], [["block", "114px"], ["block", "960px"]], "右の欄が無い: 指の 14px 右・窓の右の端で止まる");
+    K.eq([left(910, 100), left(910, 800)], [["block", "114px"], ["block", "590px"]], "右の欄が在る: 欄の左の端で止まる");
+    K.eq(left(300, 250), ["block", "0px"], "絵が 320px より狭い: 0 で止まる");
+    return K.bad;
+  },
+});
 
 test("#208 ライブ: 開いて得点を入れて閉じると、開く前の試合・時刻・仮定・名簿の札・目線・画角に、画面ごと戻る", () => { assert.deepEqual(CHECKS.back(UI), []); });
 test("#208 ライブ: 編集の途中で開くと編集は閉じ、閉じると、動かした位置と「元に戻す」が続きに戻る", () => { assert.deepEqual(CHECKS.edit(UI), []); });
@@ -650,3 +734,8 @@ test("#266 選手の編集: ふつうの適用・リセット・退場ででき�
 test("#208・#266 閉じたあとのフォーカスが、画面に見えている続きの場所へ移る", () => { assert.deepEqual(CHECKS.focus(UI), []); });
 test("#314 陣形の数: 200 個を超える物は、6 つの道のどれでも訳を出して開かず、いまの試合・仮定・記録・端末の保存が変わらない。200 個は開く", () => { assert.deepEqual(CHECKS.crowd(UI), []); });
 test("#314 陣形の数: 「陣形を適用」で 200 個を超えるときは、赤い知らせを 1 つ出し、仮定が変わらない", () => { assert.deepEqual(CHECKS.full(UI), []); });
+test("#297 横向きの並びが見る印（試合中の PK・保存できていない）は、閉じても、試合を替えても、残らない", () => { assert.deepEqual(CHECKS.marks(UI), []); });
+test("#297 絵の場所の大きさが替わったら、見張りの中でなく、次の 1 コマの頭で 1 回だけ描き直す", () => { assert.deepEqual(CHECKS.fit(UI), []); });
+test("#297 ライブ中に断る訳は、横向きで帯の知らせが隠れているときだけ、画面の下の知らせにも出す", () => { assert.deepEqual(CHECKS.refuse(UI), []); });
+test("#297 絵の場所の大きさを合わせたあと、PSY を切っていても、PSY の線が残る", () => { assert.deepEqual(CHECKS.psy(UI), []); });
+test("#297 時間軸の吹き出しは、右の欄の後ろにも、画面の左の外にも出ない", () => { assert.deepEqual(CHECKS.tip(UI), []); });

@@ -71,7 +71,7 @@
   <button class="btn tog" id="btnEdit" aria-label="配置編集モード（edit positions）" title="停止して選手・ボール・審判の座標を編集">編集</button>
   <button class="btn" id="btnCustom" data-i18n="カスタム" aria-label="カスタム試合を開く（open custom match）">カスタム</button>
 </div>
-<div id="replayBadge" role="status" aria-live="polite" style="display:none;position:absolute;top:72px;left:50%;transform:translateX(-50%);z-index:40;background:rgba(200,169,110,.94);color:#1a1206;font-weight:800;font-size:12.5px;padding:5px 15px;border-radius:20px;letter-spacing:.12em;box-shadow:0 2px 14px rgba(0,0,0,.45)">◉ REPLAY</div>
+<div id="replayBadge" role="status" aria-live="polite" style="display:none;position:absolute;top:72px;transform:translateX(-50%);z-index:40;background:rgba(200,169,110,.94);color:#1a1206;font-weight:800;font-size:12.5px;padding:5px 15px;border-radius:20px;letter-spacing:.12em;box-shadow:0 2px 14px rgba(0,0,0,.45)">◉ REPLAY</div>
 <button class="dock-toggle" id="viewToggle" aria-label="表示コントロールの開閉（toggle view controls）" title="カメラ・表示切替">⚙</button>
 <button class="dock-toggle" id="tlToggle" aria-label="危険度タイムラインの開閉（toggle danger timeline）" title="危険度の推移">📈</button>
 
@@ -188,8 +188,8 @@
 
 <!-- インスペクタ -->
 <div id="inspector" class="panel" role="dialog" aria-label="選手インスペクタ（player inspector）">
-  <button class="close" id="inspClose" aria-label="インスペクタを閉じる（close inspector）">✕</button>
   <div class="head">
+    <button class="close" id="inspClose" aria-label="インスペクタを閉じる（close inspector）">✕</button>
     <div class="bignum" id="inspNum">10</div>
     <div>
       <div class="nm" id="inspName">—</div>
@@ -218,6 +218,8 @@
 
 <!-- ライブ実況（中継を見ながら数タップ・#180） -->
 <div id="liveBar" class="panel" style="display:none" role="region" aria-label="ライブ実況（live commentary）">
+  <!-- 横向きのスマホで、保存できていない間だけ出す 1 行（#297）。読み上げは #liveState が受け持つ -->
+  <div id="liveWarn" aria-hidden="true">⚠ 端末に保存できていません</div>
   <div id="liveHead">
     <span id="liveDot" aria-hidden="true"></span>
     <b id="liveClock" class="num">0:00</b>

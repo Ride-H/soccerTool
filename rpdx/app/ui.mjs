@@ -288,7 +288,8 @@ self.onmessage = (e) => {
     document.querySelectorAll("[data-i18n]").forEach(el => { el.textContent = t(el.dataset.i18n); });
   };
 
-  let renderer, tlCtx;
+  let renderer, tlCtx, fitDue = false;   // fitDue = 絵の場所の大きさが替わった印（見張りが付け、loop の頭で使う）
+  const fit = () => { renderer.resize(); fitTimeline(); fitEditor(); fitPsy(); };
   const boot = () => {
     $("#appVer") && ($("#appVer").textContent = "v" + (R.VERSION || "?"));   // バージョン表示
     // #152: 品質ティア確定（?tier= > 端末保存 > 自動判定・迷ったら軽量）— レンダラ生成前
@@ -339,9 +340,14 @@ self.onmessage = (e) => {
       return;
     }
     App.rosterTab = teamOrder()[1] || teamOrder()[0]; // 既定: 日本
-    const fit = () => { renderer.resize(); fitTimeline(); fitEditor(); fitPsy(); };
     window.addEventListener("resize", fit);
     fit();
+    // ピッチの絵の場所は、窓が同じでも、横向きの右の欄の開け閉めで替わる（#297）。ここでは印だけを付け、描き直すのは loop の頭
+    // （見張りの中で描き直すと、画面に出る前に絵が消える）。比べ方は renderer.resize と同じ
+    new ResizeObserver(() => {
+      const cv = $("#gl"), px = (n) => Math.round(n * renderer.dpr);
+      if (px(cv.clientWidth) !== cv.width || px(cv.clientHeight) !== cv.height) fitDue = true;
+    }).observe($("#gl"));
     buildStatic();
     applyI18n();
     if (urlq.has("t")) App.t = clamp(+urlq.get("t") || 0, 0, E.playedRange(App.match).t1);
@@ -1094,6 +1100,7 @@ self.onmessage = (e) => {
     cv.height = Math.round(54 * dpr);
     psyCtx = cv.getContext("2d");
     psyCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (psyReady()) drawPsySpark();   // 大きさを書くと線が消える。PSY を切っている間は、ほかに描き直す所が無い
   };
   const buildPsyPanel = () => {
     putMarkup($("#psyMomo"), markup`${teamOrder().map(k => markup`
@@ -1199,7 +1206,7 @@ self.onmessage = (e) => {
       if (sel.value === "__cur__") return;   // 現在の取込カスタム（何もしない）
       const m = sel.value === TPL_ID ? getTemplateMatch() : Object.hasOwn(reg, sel.value) ? reg[sel.value] : null;
       if (m && m !== App.match) {
-        if (!liveMayLeave()) { liveLog(LIVE_STAY); buildMatchSel(); $("#liveLog").scrollIntoView({ block: "nearest" }); return; }   // 選びを、いまの試合に戻す。訳は、見える所まで送る
+        if (!liveMayLeave()) { buildMatchSel(); liveRefuse(LIVE_STAY); return; }   // 選びを、いまの試合に戻す
         if (liveState.back && m === liveState.back.match) { liveExit(); return; }   // 開く前の試合なら、開く前の様子へ戻る（#208）
         setMatch(m);
         toast(`試合を切替 — ${m.meta.competition} ${m.meta.stage}`, "gold");
@@ -1662,7 +1669,8 @@ self.onmessage = (e) => {
       if (near.length) parts.push(markup`<br><span style="color:var(--muted)">${near[0].min || ""} ${near[0].label}${near[0].sim ? "〔SIM生成〕" : "〔記録〕"}</span>`);
       putMarkup(tip, markup`${parts}`, "tltip");
       tip.style.display = "block";
-      putStyle(tip, "left", cssNum(Math.min(e.clientX + 14, window.innerWidth - 320), "px"), "tltipx");
+      const edge = Math.min(window.innerWidth, $("#gl").getBoundingClientRect().right);   // 右の欄の後ろに入れない
+      putStyle(tip, "left", cssNum(Math.max(0, Math.min(e.clientX + 14, edge - 320)), "px"), "tltipx");
       putStyle(tip, "top", cssNum(e.clientY - 64, "px"), "tltipy");
     });
     cv.addEventListener("pointerup", () => { scrubbing = false; });
@@ -2301,6 +2309,17 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const el = $("#liveState"), note = " ⚠ 端末に保存できていません。閉じると、保存できていない記録は消えます";
     const base = (el.textContent || "").split(note)[0];
     el.textContent = liveState.saved === false ? base + note : base;
+    document.body.classList.toggle("live-unsaved", liveState.saved === false);   // 横向きのスマホでは、右の欄のいちばん上にも 1 行出す（#297）
+  };
+  // ライブ中に断った訳を、帯に書いて、見える所まで送る。横向きのスマホでは、選手の欄が帯の前に在る間と、
+  // 試合中の PK で文の終わりが切れている間は、画面の下の知らせでも出す（--land は app.css。向きが替わるので、毎回読む）
+  const liveRefuse = (text) => {
+    const log = $("#liveLog");
+    liveLog(text);
+    const land = getComputedStyle(document.documentElement).getPropertyValue("--land").trim() === "1";
+    const cut = pkState.open && log.scrollHeight > log.clientHeight;
+    if (land && ($("#inspector").classList.contains("open") || cut)) toast(text, "error");
+    log.scrollIntoView({ block: "nearest" });
   };
   const liveHasSaved = () => { try { return !!localStorage.getItem(LIVE_LS); } catch { return false; } };
   // 前回の続き。反映の順番（SEC-01）どおり、全体を確かめてから差し替える。失敗は握りつぶさず、
@@ -2582,7 +2601,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   /* ---- 入る前の様子を控えて戻す（#208） ----
      試合を替える入口は setMatch の 1 つ。前の試合の持ち物は、そこから呼ぶ leaveModes が必ず片付ける。
      ライブだけは、閉じたときに戻れるよう、開く前の様子を liveState.back に控える。 */
-  const LIVE_STAY = "⚠ 試合は替えていません。ライブの記録を、端末に保存できていないためです。替えるなら、先に「✕ 終了」を押してください（保存できていない記録は消えます）";
+  const LIVE_STAY = "⚠ 試合は替えていません。ライブの記録を、端末に保存できていないためです。替えるなら、先にライブの帯の「✕ 終了」を押してください（保存できていない記録は消えます）";
   // 記録が在る = 時計・出来事・交代・PK のどれかが空でない。無ければ、閉じるときに書かない（前のライブの保存を、空で上書きしない）
   const liveHasRecord = () => [liveState.session.clock, liveState.session.events, liveState.session.subs, liveState.session.pk].some((x) => (x || []).length > 0);
   // 別の試合へ替えてよいか。記録が在るのに書けないときだけ、替えない（一覧・既定に戻る・取り込みが、setMatch の前に聞く）
@@ -2930,6 +2949,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   const pkOpen = (on) => {
     pkState.open = on;
     $("#pkPanel").style.display = on ? "block" : "none";
+    document.body.classList.toggle("pk-open", on);   // 横向きのスマホの並びが見る印。いつも #pkPanel の見え方と同じにする（#297）
     $("#liveEvents").style.display = on ? "none" : "";
     // 試合中の PK は、画角だけを替えている。閉じたら、選んである画角へ戻す（全画面の分は pkExitMode が戻す）
     if (!on) { if (pkState.mode) pkExitMode(); else if (renderer) renderer.setPreset(App.camPreset); return; }
@@ -3022,7 +3042,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       if (!n) { liveLog("残す PK 戦の記録がありません"); return; }
       const doc = JSON.parse(SCN.serializeShootout(liveState.session, R.live.matchOf(liveState.session)));
       const st = pkStoreLoad();
-      if (pkHoldIfBroken(st)) { liveLog("⚠ 端末の PK の記録を読み込めないため、残せません。上の選択をしてください"); return; }
+      if (pkHoldIfBroken(st)) { liveLog("⚠ 端末の PK の記録を読み込めないため、残せません。「元のデータを書き出す」か「破棄して続ける」を選んでください"); return; }
       // 足すのは加工していない元の文字列へ。壊れた保存は書き出し済みのときだけ新しく始める
       const next = SCN.pkStoreAppend(st.broken ? "[]" : (st.raw ?? "[]"), doc);
       if (next == null) { liveLog("⚠ 記録を足せませんでした"); return; }
@@ -3235,7 +3255,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     ensureCurveFor(E.actualScenario(m), { includeGK: false }, () => {});
     if (isSim()) computeOutcome(App.scenario);
     if (ended) afterLive(ended, "ライブを終了しました" + (ended.held || !ended.record ? "" : ended.saved
-      ? "。記録は端末に在り、「🔴 ライブ」→「続きから」で戻れます" : "（端末に保存できなかった記録は、残っていません）"));
+      ? "。記録は端末に残っています。「🔴 ライブ」→「続きから」で戻れます" : "（端末に保存できなかった記録は、残っていません）"));
   };
 
   /* ------------------------------ 3D操作 ------------------------------ */
@@ -3259,7 +3279,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   // 開く入口は全部ここを通る（ボタン・?edit=1・取り込み・共有リンク・ライブを閉じたあと）。frame / hist = 続きから開く。
   // 返す値は、頼んだとおりになったか。ライブ中は開かず、訳を出す（#208）
   const setEditMode = (on, { frame = null, hist = null } = {}) => {
-    if (on && liveState.session) { liveLog("ライブ中は編集できません。「✕ 終了」で閉じると使えます"); $("#liveLog").scrollIntoView({ block: "nearest" }); return false; }
+    if (on && liveState.session) { liveRefuse("ライブ中は編集できません。「✕ 終了」で閉じると使えます"); return false; }
     if (on) {
       setPlaying(false);
       App.editFrame = frame || E.editFrameAt(App.match, activeScenario(), App.t);
@@ -3580,6 +3600,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   const govOn = !!R.quality && maxFrames === Infinity && urlq.get("gov") !== "0";  // #152
   let frameCount = 0, curveReadyAt = -1;
   const loop = (nowReal) => {
+    if (fitDue) { fitDue = false; fit(); }   // #297: 絵の場所の大きさが替わっていたら、描く前に 1 回だけ合わせる
     // #153: ショットモード（shotframes指定時）は合成クロック＝フレーム番号×16.6ms。
     // ドライバや実行環境のタイミングに依らずフレーム列が決定論になる
     // （ゲイト位相・カメラ慣性・パルス位相・HUD更新タイミングまで同一）。
