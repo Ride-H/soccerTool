@@ -114,7 +114,7 @@ const bench = (match, { worker = false } = {}) => {
       return (sc.outcome = { sig: changed ? 5 : 0, score: { ...st.score }, actualScore: { ...real }, added: changed ? [{}] : [], removed: [] });
     } },
     $, CSS: { escape: String }, EMPTY: "", markup: () => "", putMarkup: () => {}, document: { activeElement: null },
-    toast: (text, kind) => toasts.push(text), workerCurve: () => worker,
+    toast: (text, kind) => toasts.push(text), workerCurve: () => worker, liveState: { session: null },
     setTimeout: (f, ms) => { timers.push({ f, ms }); },
     dropEngineCaches: mark("drop"), renderOutcome: (busy) => log.push({ name: busy ? "compute" : "render", scenario: app.App.scenario }),
     ...Object.fromEntries(["buildScenarioChips", "buildSubList", "buildRoster", "drawEditor", "buildStatic", "updateSubSlots", "selectPlayer"].map((k) => [k, mark(k)])),

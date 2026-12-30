@@ -488,12 +488,18 @@ self.onmessage = (e) => {
   const commitRosterEdit = (team, oldNo) => {
     const numEl = $("#redNum"), nameEl = $("#redName"), posEl = $("#redPos");
     if (!numEl || !nameEl) return;
-    const r = G.editEntry(App.match, team, oldNo, {
+    const live = !!liveState.session;   // ライブの試合は記録から作り直すので、直しは記録の名簿にも書く（#268）
+    let patch = {
       no: numEl.value === "" ? null : +numEl.value,
       name: nameEl.value,
       pos: posEl ? posEl.value : undefined,
-    });
-    if (!r.ok) { toast(r.error, "error"); return; }
+    };
+    if (live) patch = liveRosterDiff(team, oldNo, patch);
+    if (!patch) { rosterEdit = null; buildRoster(); return; }   // 変わる物が無い。欄を閉じるだけ
+    const kept = live ? liveRosterFix(team, oldNo, patch) : null;
+    const r = kept && !kept.ok ? kept : G.editEntry(App.match, team, oldNo, patch);
+    if (!r.ok) { if (live) liveTell(r.error, "error"); else toast(r.error, "error"); return; }   // ✎ の欄と書いた字は残す
+    if (live) liveState.session = kept.session;   // 記録の側と画面の側が、両方とも通ってから替える
     closeInspEdit();   // 欄に残った前の名前が、上書きで入らないように閉じる（#266）
     const newNo = r.newNo;
     // 選んでいる仮定も新しい物体に置き換える（#216）。順番は「写す → 書く → 置き換える → 控えを消す → 計算を 1 回」。
@@ -526,7 +532,8 @@ self.onmessage = (e) => {
       ensureCurveFor(E.actualScenario(App.match), { includeGK: App.options.includeGK }, () => {});
       if (isSim()) computeOutcome(App.scenario); else renderOutcome();
     });
-    toast("ロスターを更新（未較正・端末内のみ）", "gold");
+    if (live) liveRosterDone(team, oldNo, patch, kept);
+    else toast("ロスターを更新（未較正・端末内のみ）", "gold");
   };
 
   const buildRoster = () => {
@@ -2245,7 +2252,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   ];
   // endChoice = 同点の案内で選んだこと／back = 開く前の様子（#208。閉じると戻る）
   // saved = 最後の保存が書けたか（false の間は、帯にずっと知らせる）／rebuilt = 作り直しが終わりまで行ったか
-  const liveState = { session: null, team: null, lastBuilt: null, endChoice: null, back: null, saved: null, rebuilt: false };
+  // rosterDue = ✎ の直しを、まだ端末に書いていない（下ろすのは、書けたとき・開いたとき・「続きから」で戻せたときだけ）。rosterTold = その訳の長い文を、もう出した（#268）
+  const liveState = { session: null, team: null, lastBuilt: null, endChoice: null, back: null, saved: null, rebuilt: false, rosterDue: false, rosterTold: false };
 
   const liveTimeNow = () => (liveState.session ? R.live.tAt(liveState.session, Date.now()) : 0);
 
@@ -2301,7 +2309,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     liveState.saved = false;
     if (liveState.rebuilt) try {
       localStorage.setItem(LIVE_LS, R.scenlib.serializeBundle(App.match, E.actualScenario(App.match), null, { live: liveState.session }));
-      liveState.saved = true;
+      liveState.saved = true; liveState.rosterDue = false;
     } catch { /* 保存不可の端末でも動作は続ける */ }
     if (liveState.saved !== before) liveUnsaved();
     return liveState.saved;
@@ -2322,6 +2330,44 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     log.scrollIntoView({ block: "nearest" });
   };
   const liveHasSaved = () => { try { return !!localStorage.getItem(LIVE_LS); } catch { return false; } };
+  /* ---- ライブ中の、名簿の ✎（#268） ---- */
+  // 帯と画面の下に、同じ文を 1 回ずつ出し、帯の知らせを見える所まで送る（名簿の引き出しと帯が重なる幅でも、どちらかで読める）
+  const liveTell = (text, kind) => { liveLog(text); toast(text, kind); $("#liveLog").scrollIntoView({ block: "nearest" }); };
+  // 書いた字のうち、いまの値から変わる物だけ。空の番号と空の名前は「変えない」。1 つも無ければ null
+  const liveRosterDiff = (team, no, raw) => {
+    const p = App.match.teams[team].squad.find((q) => q.no === no), name = raw.name.trim(), out = {};
+    if (raw.no != null && Math.trunc(raw.no) !== no) out.no = Math.trunc(raw.no);
+    if (name && name !== (p.ja || "").trim()) out.name = name;
+    if (raw.pos != null && raw.pos !== p.pos) out.pos = raw.pos;
+    return Object.keys(out).length ? out : null;
+  };
+  // 記録の側を直した物（まだ入れ替えない）。断った保存の扱いを選んでいない間は断る
+  const liveRosterFix = (team, no, patch) => (holds.live
+    ? { ok: false, error: "⚠ 先にライブの帯で、保存されていたデータの扱いを選んでください" }
+    : R.live.editRoster(liveState.session, team, no, patch));
+  // 直したあと: 小さい欄を閉じ、PK の欄を合わせ、端末に書いてよければ書いて、知らせる。
+  // 書くのは、このライブがもう書けているか、端末にライブの保存が無いときだけ（前のライブの記録を、✎ だけで上書きしない）
+  const liveRosterDone = (team, no, patch, { newNo, n }) => {
+    clearLivePick();
+    pkRefresh({ team, from: no, to: newNo });
+    const p = App.match.teams[team].squad.find((q) => q.no === newNo), said = [];
+    if (patch.name != null) said.push(`名前を「${p.ja}」に直しました`);
+    if (patch.no != null) said.push(`背番号を ${no} → ${newNo} に直しました`);
+    if (n) said.push(`入れてある記録 ${n} 件の番号も替えました`);
+    if (patch.pos != null) said.push(`${p.ja}のポジションを ${p.pos} に直しました`);
+    let kind = "gold";
+    liveState.rosterDue = true;   // 書けたら、liveSave が下ろす
+    const fresh = liveState.saved === null;
+    if (liveState.saved !== true && liveHasSaved()) {
+      kind = fresh && liveState.rosterTold ? "info" : "error";
+      said.push(!fresh ? "⚠ 端末には、まだ保存できていません" : liveState.rosterTold
+        ? "この直しも未保存です（開始か入力で、前の記録は上書きされます）"
+        : "端末に前のライブの記録が在るので、この直しは「▶ 開始」か最初の入力のときに保存します（そのとき、前の記録は上書きされます）。その前に「✕ 終了」で閉じるか、「続きから」を押すと、この直しは残りません");
+      if (fresh) liveState.rosterTold = true;
+    } else if (!liveSave()) { kind = "error"; said.push("⚠ 端末には、まだ保存できていません"); }
+    liveRenderBar();   // 書けると「続きから」が出る
+    liveTell(said.join("。"), kind);
+  };
   // 前回の続き。反映の順番（SEC-01）どおり、全体を確かめてから差し替える。失敗は握りつぶさず、
   // 断った保存は消さずにライブの帯で「書き出す／破棄して続ける」を選ばせる（選ぶまで入力を止める）。
   // 断った自動保存を止めて選択を出す（書き出す／破棄して続ける）。保存は消さない
@@ -2375,7 +2421,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     liveState.session = r.live;
     liveState.team = null;
     clearLivePick();
-    liveRebuild(); liveRenderBar();
+    liveRebuild();
+    liveState.saved = true; liveState.rosterDue = false; liveState.rosterTold = false;   // 端末の記録と同じ物。帯の ⚠ より先に戻す（#268）
+    liveRenderBar();
     liveLog(`前回の続きから復帰しました（${E.clockAt(App.match, R.live.tAt(liveState.session, Date.now())).disp}・停止中）`);
     return true;
   };
@@ -2614,6 +2662,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   // 記録を書いてから、ライブの持ち物を空にする（App.match を替える前に呼ぶ）。返す値は、知らせに要ること
   const endLive = () => {
     const held = !!holds.live, record = liveHasRecord(), saved = !held && record && liveSave();
+    const edited = liveState.rosterDue;   // ✎ の直しが、書かれずに消える（書いたあとに見る。#268）
     liveState.session = null; liveState.team = null; liveState.endChoice = null; liveState.back = null;
     clearLivePick(); clearLiveEnd();
     for (const id of ["#customErr", "#bundleMsg"]) if ($(id).textContent === LIVE_STAY) $(id).textContent = "";   // 「先に ✕ 終了」は、終わったら嘘になる（ほかの断る文は残す）
@@ -2621,7 +2670,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     $("#liveBar").style.display = "none";
     document.body.classList.remove("live-on");
     $("#btnEdit").removeAttribute("aria-disabled");
-    return { held, record, saved };
+    return { held, record, saved, edited };
   };
   // PK の画面とライブを閉じる。ライブでなければ何もしない（null）
   const closeLive = () => {
@@ -2634,7 +2683,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   // 閉じたあとの知らせとフォーカス。帯はもう無いので、画面の下の知らせで出す
   const afterLive = (end, text) => {
     const lost = end.record && !end.saved;   // 記録を失った知らせは、読み切れるように長く残す
-    toast(text + (end.held ? (end.record ? "（いま入れた記録は、残っていません）" : "") + LIVE_HELD : ""), lost ? "error" : "info");
+    toast(text + (end.held && end.record ? "（いま入れた記録は、残っていません）" : "")
+      + (end.edited ? "。✎ の直しは、保存していません" : "") + (end.held ? LIVE_HELD : ""), lost || end.edited ? "error" : "info");
     if (end.inside) focusSeen($("#btnLive"), $("#tlToggle"));
   };
 
@@ -2645,8 +2695,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     if (!liveState.session) liveState.back = { match: App.match, t: App.t, scenario: App.scenario, scenarios: App.scenarios,
       rosterTab: App.rosterTab, zoneView: App.zoneView, cam: App.camPreset, frame: App.editFrame, hist: App.editHist };
     setPlaying(false);
-    clearAdvice();
-    liveState.endChoice = null; liveState.saved = null;
+    const left = clearAdvice();
+    liveState.endChoice = null; liveState.saved = null; liveState.rosterDue = false; liveState.rosterTold = false;
     // 既にカスタム試合（未較正）を開いているなら、その名簿をそのまま土台にする。
     // ライブ用に別の名簿を作らせない（#182: 既存のカスタム試合の経路を使う）。
     const cfg = liveCfgFromMatch(App.match) || G.template();
@@ -2665,10 +2715,11 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     }
     const bad = saved ? liveSavedShape(saved).why : null;
     if (bad) { liveHoldSaved(saved, bad); return; }
-    liveLog((liveHasSaved()
+    liveLog((left ? left + "。" : "") + (liveHasSaved()
       ? "チームを選んで開始してください（前回の続きは「続きから」で戻せます。入力か開始をすると、前回の記録は上書きされます）"
       : "チームを選び、開始を押してから、起きたことをタップしてください")
       + (editing ? "。編集の続きには、「✕ 終了」で閉じると戻ります（別の試合へ替えると、戻りません）" : ""));
+    if (left) $("#liveLog").scrollIntoView({ block: "nearest" });   // 書きかけを閉じた 1 文を足したときだけ送る（#268）
   };
 
   // 閉じる。開く前の試合・時刻・仮定・名簿の札・目線・画角・編集の続きに戻る
@@ -2702,7 +2753,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     for (const el of document.querySelectorAll("#pkPanel [data-pkapp], #pkPanel [data-pkgk]")) el.classList.remove("on");
   };
 
-  const pkFillWho = () => {
+  // swap = ✎ で背番号を直したとき { team, from, to }。選んでいた人の古い番号を、直したチームの側だけ読み替える（#268）
+  const pkFillWho = (swap = null) => {
     if (!liveState.session) return;
     const m = R.live.matchOf(liveState.session);
     const keys = pkTeamKeys(), team = pkTeam(), inMatch = pkState.kind === "match";
@@ -2711,7 +2763,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const none = team ? (inMatch ? "選手を選ばない" : null) : "先にチームを選んでください";   // 値が空の、先頭の 1 項目
     const opt = (sq, first) => markup`${first ? markup`<option value="">${first}</option>` : EMPTY}${sq.map((p) => markup`<option value="${p.no}">${p.no} ${p.ja ?? ""}</option>`)}`;
     const who = [pkState.kind, team, inMatch ? "" : st.n].join("|");
-    const [kicker, gk] = pkState.who === who ? [$("#pkKicker").value, $("#pkGk").value] : ["", ""];
+    const now = (no, mine) => (swap && mine && no === String(swap.from) ? String(swap.to) : no);
+    const [kicker, gk] = pkState.who === who ? [now($("#pkKicker").value, swap?.team === team), now($("#pkGk").value, swap?.team !== team)] : ["", ""];
     const has = (sq, no) => sq.some((p) => String(p.no) === no);
     pkState.who = who;
     putMarkup($("#pkKicker"), opt(kick, none), "pkkicker");
@@ -2725,7 +2778,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     else if (planned != null && has(kick, String(planned))) $("#pkKicker").value = String(planned);
   };
   // 欄が開いているときだけ、一覧と集計を作り直す
-  const pkRefresh = () => { if (pkState.open) { pkFillWho(); pkRenderTally(); } };
+  const pkRefresh = (swap = null) => { if (pkState.open) { pkFillWho(swap); pkRenderTally(); } };
 
   // 蹴る順番は記録とは別に持つ。順番を変えても記録済みの本は 1 本も動かない（#191）。
   const pkRenderOrder = () => {
@@ -2985,7 +3038,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     $("#pkUndo").onclick = () => {
       const before = liveState.session, inMatch = pkState.kind === "match";
       liveState.session = inMatch ? R.live.undo(before) : R.live.undoPk(before);
-      if (inMatch) { liveRebuild(); liveSave(); liveRenderBar(); } else { liveSave(); pkFillWho(); pkRenderTally(); }
+      if (inMatch) liveRebuild();
+      if (liveState.session !== before) liveSave();   // 取り消す物が無ければ書かない（前のライブの保存を、空で上書きしない。#268）
+      if (inMatch) liveRenderBar(); else { pkFillWho(); pkRenderTally(); }
       // PK 戦の記録は試合の時刻を持たないので、時刻は出さない
       liveLog(inMatch ? liveNoteUndo(before, liveState.session) : (before.pk || []).length ? "直前の PK 記録を取り消しました" : "取り消す記録がありません");
     };
@@ -3001,9 +3056,10 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       liveLog(`${st.team} の順番に ${no} を足しました`);
     };
     $("#pkOrderClear").onclick = () => {
-      const st = R.live.pkStanding(liveState.session, pkTeamKeys());
-      liveState.session = R.live.withPkOrder(liveState.session, st.team, []);
-      liveSave(); pkRenderTally();
+      const before = liveState.session, st = R.live.pkStanding(before, pkTeamKeys());
+      liveState.session = R.live.withPkOrder(before, st.team, []);
+      if (liveState.session !== before) liveSave();
+      pkRenderTally();
       liveLog("蹴る順番をクリアしました");
     };
     for (const el of document.querySelectorAll("#pkPanel [data-pkapp]")) el.onclick = () => {
@@ -3195,7 +3251,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     $("#liveUndo").onclick = () => {
       const before = liveState.session;
       liveState.session = R.live.undo(before);
-      liveRebuild(); liveSave(); liveRenderBar(); liveLog(liveNoteUndo(before, liveState.session));
+      liveRebuild(); if (liveState.session !== before) liveSave();
+      liveRenderBar(); liveLog(liveNoteUndo(before, liveState.session));
     };
     $("#liveHalf").onclick = () => {
       const nextP = R.live.breakAt(liveState.session, App.match, Date.now());
@@ -3235,8 +3292,23 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const el = els.find((x) => { const r = x && x.getBoundingClientRect(); return !!r && r.width > 0 && r.right > 0 && r.left < window.innerWidth; });
     if (el) el.focus({ preventScroll: true });
   };
-  // 交代の助言と、名簿の ✎ の行を片付ける
-  const clearAdvice = () => { renderSuggestions(null); $("#subErrors").textContent = ""; rosterEdit = null; };
+  // 名簿の ✎ に書きかけが在れば、閉じたことを書く文（無ければ空）。空にしただけでも書きかけ。
+  // 欄が画面に無い・チームか選手が見つからないときは、空を返す（ここで止まると、「✕ 終了」と試合の切り替えが途中で止まる）
+  const rosterDraft = () => {
+    const [num, pos, name] = ["#redNum", "#redPos", "#redName"].map((id) => $(id));
+    if (!rosterEdit || !num || !pos || !name) return "";
+    const { team, no } = rosterEdit;
+    const p = Object.hasOwn(App.match.teams, team) ? App.match.teams[team].squad.find((q) => q.no === no) : null;
+    if (!p || (num.value === String(p.no) && pos.value === p.pos && name.value.trim() === (p.ja || "").trim())) return "";
+    return `${p.ja || `${p.no}番`}の名簿の直しは、保存せずに閉じました`;
+  };
+  // 交代の助言と、名簿の ✎ の行を片付ける。書きかけを閉じたら 1 行出し、その文を返す（無ければ空。#268）
+  const clearAdvice = () => {
+    const left = rosterDraft();
+    renderSuggestions(null); $("#subErrors").textContent = ""; rosterEdit = null;
+    if (left) toast(left, "error");
+    return left;
+  };
   // 前の試合の持ち物を片付ける（#208）。live = ライブの作り直しのとき。閉じたライブが在れば、知らせに要ることを返す
   const leaveModes = ({ live }) => {
     setEditMode(false);

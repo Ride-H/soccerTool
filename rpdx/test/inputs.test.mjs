@@ -235,7 +235,8 @@ test("エンジンの控えを消すと、HT 修正の控えも消える（同�
 test("Object.hasOwn が無い環境では、計算層の最初のファイルが同じ働きの関数を足し、確認と試合の作成が動く", () => {
   const path = (f) => fileURLToPath(new URL("../src/" + f, import.meta.url));
   const src = (f) => readFileSync(path(f), "utf8");
-  const ctx = vm.createContext({ console, structuredClone, performance });
+  const ctx = vm.createContext({ console, performance });   // structuredClone も渡さない（同じころの古いブラウザーには無い）
+  assert.equal(vm.runInContext("typeof structuredClone", ctx), "undefined");
   vm.runInContext("delete Object.hasOwn", ctx);
   assert.equal(vm.runInContext("typeof Object.hasOwn", ctx), "undefined");
   for (const f of SRC_ORDER) vm.runInContext(src(f), ctx, { filename: path(f) });
@@ -245,6 +246,10 @@ test("Object.hasOwn が無い環境では、計算層の最初のファイルが
   assert.equal(vm.runInContext("Object.keys(Object).includes('hasOwn')", ctx), false, "列挙されない");
   assert.equal(vm.runInContext("RPDX.inputs.matchCfg(RPDX.generic.template()).ok", ctx), true);
   assert.equal(vm.runInContext("RPDX.generic.createMatch(RPDX.generic.template()).meta.id", ctx), "custom-template-generic");
+  // ライブも同じ環境で動く。例外は文にして返す（落ちた訳が、試験の出しで読める。#268）
+  const say = (code) => vm.runInContext(`try { ${code} } catch (e) { String(e) }`, ctx);
+  assert.equal(say("RPDX.live.matchOf(RPDX.live.create(RPDX.generic.template())).teams.TMA.squad.length"), 18, "ライブの試合を作る");
+  assert.equal(say("const r = RPDX.live.editRoster(RPDX.live.create(RPDX.generic.template()), 'TMA', 9, { name: '山田' }); r.ok ? r.session.cfg.home.squad.find((p) => p.no === 9).name : r.error"), "山田", "✎ で名前を直す");
   // ある環境では置き換えない
   const ctx2 = vm.createContext({});
   const before = vm.runInContext("Object.hasOwn", ctx2);
