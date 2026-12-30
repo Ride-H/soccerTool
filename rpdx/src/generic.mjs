@@ -298,6 +298,7 @@
       for (const ev of (match.events || [])) {
         if (ev.team === team && ev.no === no) ev.no = newNo;
         if (ev.type === "penalty" && ev.team === team && ev.kicker === no) ev.kicker = newNo;   // #265 PK は蹴った人を kicker に持つ
+        if (ev.team === team && ev.assist === no) ev.assist = newNo;   // #268（#270 の提案 2）
       }
     }
     // 試合をその場で書き換えたので、控えの鍵に入る「試合の番号」を替える（#216）。前の名簿で作った控えは引かれなくなる

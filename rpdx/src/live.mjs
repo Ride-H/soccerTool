@@ -312,6 +312,7 @@
   L.withPkOrder = (s, team, nos) => {
     if (!team) throw new Error("順番には team が必要");
     if (!Array.isArray(nos)) throw new Error("順番は背番号の配列");
+    if (!nos.length && !(own(s.pkOrder, team) || []).length) return s;   // 空を空にしても、記録は変わらない（#268）
     return { ...s, pkOrder: { ...(s.pkOrder || {}), [team]: nos.slice() } };
   };
 
@@ -447,7 +448,7 @@
   };
   L.matchOf = (s) => {
     const G = R.generic, N = R.noise;
-    const base = G.createMatch(s.cfg);                    // 既定の世界（骨格・時間・方向）
+    const base = G.createMatch(JSON.parse(JSON.stringify(s.cfg)));   // 既定の世界（骨格・時間・方向）。写しを渡す: ✎ が試合をその場で直しても、記録に触らない（#268）
     const kA = base.teamOrder[0], kB = base.teamOrder[1];
     const H2 = base.time.h2.start, END = base.time.h2.end;
     const seed = N.seedOf((s.cfg.seed || kA + kB) + "|live");
@@ -695,6 +696,35 @@
     return shiftExtra(s, { ...cfg, extra: true,
       ...(cfg.added3 == null && s.cfg.added3 != null ? { added3: s.cfg.added3 } : {}),
       ...(cfg.added4 == null && s.cfg.added4 != null ? { added4: s.cfg.added4 } : {}) });
+  };
+  // 名簿の 1 人の名前・背番号・ポジションを、記録の側で直す（#268）。確かめと断る文は G.editEntry の 1 か所のまま。
+  // 直したチームの先発・主将の順・能力値も書く（書かないと、名前から作り直した能力値で動きが替わる）。種と相手のチームには触らない。
+  // 背番号が替わったら、入れてある記録の番号も替える。n = 番号が替わった記録の数（蹴る順番は数えない）。
+  // L.withCfg は通さない（延長のある試合で、止まった時計が合わせ直されるため）。もらった記録は書き替えない。
+  L.editRoster = (s, team, no, patch) => {
+    const m = R.generic.createMatch(JSON.parse(JSON.stringify(s.cfg))), r = R.generic.editEntry(m, team, no, patch);
+    if (!r.ok) return { ok: false, error: r.error };
+    const [side, other] = s.cfg.home.code === team ? ["home", "away"] : ["away", "home"];
+    const T = m.teams[team], foe = s.cfg[other].code, to = r.newNo;
+    const cfg = { ...s.cfg, [side]: { ...s.cfg[side], formation: T.phases[0].shape, xi: { ...T.phases[0].assign }, captainOrder: [...T.captainOrder],
+      squad: s.cfg[side].squad.map((p, i) => {
+        const { pos, name, ja, label, attrs } = T.squad[i];
+        return { ...p, no: T.squad[i].no, pos, name, ja, label, attrs: { ...attrs } };
+      }) } };
+    if (to === no) return { ok: true, session: { ...s, cfg }, newNo: to, n: 0 };
+    let n = 0;
+    const swap = (x, keys) => {
+      const hit = keys.filter((k) => x[k] === no);
+      if (!hit.length) return x;
+      n++;
+      return { ...x, ...Object.fromEntries(hit.map((k) => [k, to])) };
+    };
+    const pkKeys = (x) => (x.team === team ? ["kicker"] : x.team === foe ? ["gk"] : []);   // PK の gk は、蹴ったチームの相手の番号
+    const events = s.events.map((e) => swap(e, [...(e.team === team ? ["no", "assist"] : []), ...(e.type === "penalty" ? pkKeys(e) : [])]));
+    const subs = s.subs.map((q) => swap(q, q.team === team ? ["out", "in"] : []));
+    const pk = (s.pk || []).map((k) => swap(k, pkKeys(k))), order = own(s.pkOrder, team);
+    return { ok: true, newNo: to, n, session: { ...s, cfg, events, subs, pk,
+      ...(order ? { pkOrder: { ...s.pkOrder, [team]: order.map((x) => (x === no ? to : x)) } } : {}) } };
   };
   // 延長を選ぶ・やめる（1 つの部品。画面の入口が 2 つあっても、ここを通す）。
   // 選ぶ: それまでの記録に本編の印を付ける。後半の終わりちょうどか、過ぎて入れてあった交代は、区切りの交代にする。

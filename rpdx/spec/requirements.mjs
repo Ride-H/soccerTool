@@ -508,11 +508,13 @@ export const REQUIREMENTS = [
 
   {
     id: "LIVE-09", area: "ux", status: "held",
-    text: "ライブは自チームの名簿で記録できる（名簿の作成・編集は既存のカスタム試合の経路を使う）",
+    text: "ライブは自チームの名簿で記録できる（名簿の作成・編集は既存のカスタム試合の経路を使う）。✎ で直した名前・背番号・ポジションは、次の出来事のあとも残る",
     source: "issue#182",
     checks: [
       { kind: "test", file: "liveui.test.mjs", name: "名簿: cfg を差し替えても入力した記録は残る" },
       { kind: "test", file: "liveui.test.mjs", name: "名簿: 収録試合はライブの土台にしない" },
+      { kind: "test", file: "liveroster.test.mjs", name: "#268 ライブ中の ✎: 直した名前・背番号・ポジションが、次の出来事・取り消し・閉じて「続きから」のあとも残る" },
+      { kind: "test", file: "liveroster.test.mjs", name: "#268 背番号の直し: 入れてある記録の番号も、同じ選手に付いたまま替わる。相手チームの同じ番号は動かない" },
       { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
     ],
     note: "ライブ専用の名簿エディタは作らない。チーム名だけ画面から入れ、詳細は既存のカスタム試合とロスターの ✎ を使う",

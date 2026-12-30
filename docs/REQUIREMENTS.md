@@ -62,7 +62,7 @@
 | LIVE-07 | ux | ライブ操作の標的は 44px 以上・他の要素に覆われない・文字は 11px 以上・コントラスト AA | 担保 | ツール rpdx/tools/ui-probe.mjs |
 | LIVE-08 | ux | ライブの入力は既存のバンドルへ載って保存・復帰・共有できる（専用の保存機構を作らない） | 担保 | liveui.test.mjs 「保存・復帰: 既存のバンドルへ載せて往復し、世界が bit 一致する」<br>liveui.test.mjs 「保存・復帰: 従来のバンドル（live なし）は今までどおり読める」<br>liveui.test.mjs 「保存・復帰: 時計の続きから再開できる」 |
 | OPS-07 | ux | 画面層は prompt/confirm/alert を使わず、端末内へ書くキーは登録制（保存機構を重複させない） | 担保 | uicontract.test.mjs 「prompt/confirm/alert を使わない」<br>uicontract.test.mjs 「端末内へ書くキーは登録済みのものだけ」<br>uicontract.test.mjs 「操作要素には説明」 |
-| LIVE-09 | ux | ライブは自チームの名簿で記録できる（名簿の作成・編集は既存のカスタム試合の経路を使う） | 担保 | liveui.test.mjs 「名簿: cfg を差し替えても入力した記録は残る」<br>liveui.test.mjs 「名簿: 収録試合はライブの土台にしない」<br>ツール rpdx/tools/ui-probe.mjs |
+| LIVE-09 | ux | ライブは自チームの名簿で記録できる（名簿の作成・編集は既存のカスタム試合の経路を使う）。✎ で直した名前・背番号・ポジションは、次の出来事のあとも残る | 担保 | liveui.test.mjs 「名簿: cfg を差し替えても入力した記録は残る」<br>liveui.test.mjs 「名簿: 収録試合はライブの土台にしない」<br>liveroster.test.mjs 「#268 ライブ中の ✎: 直した名前・背番号・ポジションが、次の出来事・取り消し・閉じて「続きから」のあとも残る」<br>liveroster.test.mjs 「#268 背番号の直し: 入れてある記録の番号も、同じ選手に付いたまま替わる。相手チームの同じ番号は動かない」<br>ツール rpdx/tools/ui-probe.mjs |
 | LIVE-10 | ux | ライブは前半終了で自動的に止まり、「後半開始」で後半の先頭から進む（手動の時計合わせは従来どおり） | 担保 | liveui.test.mjs 「ハーフタイム: 前半終了で自動的に止まり、後半開始で先頭から進む」<br>liveui.test.mjs 「ハーフタイム: 後半開始のあとは二度と自動停止しない」 |
 | TAC-09 | engine | GK の 90 分換算走行距離が実サッカーの範囲（3,000〜6,000m）に入る | 未充足（#184） | gk.test.mjs 「GK: 歩き回りで走行距離が増える」 |
 | UX-03 | ux | PK カメラで、キッカー・GK・ゴールマウス左右端・クロスバー・ボールが 1 画面に入る | 担保 | 視覚 S5: PK カメラに要素が収まる |
