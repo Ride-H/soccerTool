@@ -8,6 +8,7 @@
 //     明細の先頭（head）に、木・試した組み立て結果の sha256・この道具の sha256・Chrome と Node の版・時刻を書く
 //   SEC_PROBE_TREE=<木ハッシュ>          明細の head に書く木（手元向け。取り出した写しは git でないので、呼ぶ側が渡す）
 //   SEC_PROBE_ONLY=A,A2,ctl,cov,names,worker  一部の構成だけを回す（手元向け。cov は A2 も回す）
+//   SEC_PROBE_ONLY=plan                  印の計画だけを見る（Chrome を起こさない。計画の行は、ほかの指定でも必ず出す）
 //   SEC_PROBE_JOBS=n                     同時に開くタブの数（既定 2）
 //   SEC_PROBE_DIST=<組み立て結果>         dist/rpdx.html の代わりに試す（手元向け）
 //   SEC_PROBE_ENTRIES=e1,e5              A・A2 の入口を絞る（手元向け）
@@ -16,6 +17,7 @@
 //   CI（環境変数 CI）では SEC_PROBE_ の指定を使えない。指定があれば失敗にする（絞ったまま合格にしない）
 //
 // 構成
+//   印の計画  どの欄に印を入れ、どの欄を外したか。数と訳が、一覧（secfields.mjs）とちょうど同じことを見る（ブラウザーなし）
 //   A    製品そのまま（dist/rpdx.html）。10 入口 × file/http（http では端末内の保存を入れ直す）
 //   A2   Trusted Types を強制した組み立て（build の extra）。10 入口 × file、http 1、全画面を回すページ 1
 //   ctl  対照。出口を素通しにした組み立て（指紋は計算し直す）。印の要素が作られることを確かめる
@@ -37,6 +39,7 @@ import { RPDX } from "../test/load.mjs";
 import { resolveChrome } from "../test/visual/cdp.mjs";
 import { assemble, withCsp, build, cspFor } from "../build.mjs";
 import { WRITE_SITES, COVERAGE_EXCEPTIONS } from "../test/secsites.mjs";
+import { PLAN, MAY_DROP, MUST_MARK } from "../test/secfields.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO = resolve(HERE, "..", "..");
@@ -58,7 +61,7 @@ const lim = (ms) => Math.round(ms * SLACK);
 const CPU_RATE = Math.max(1, +process.env.SEC_PROBE_CPU || 1);
 export const TIMEOUT = "CDP の返事が来ない";
 // 構成ごとに期待するページ数（入口を絞らない回）。変えるときは、ここと secprobe-ci.test を一緒に直す
-export const EXPECT = Object.freeze({ build: 1, A: 20, A2: 12, ctl: 1, names: 4, worker: 1, cov: 48 });
+export const EXPECT = Object.freeze({ build: 1, plan: 1, A: 20, A2: 12, ctl: 1, names: 4, worker: 1, cov: 48 });
 export const ENTRY_KEYS = Object.freeze(["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9", "e10"]);
 export const countOk = (count, ents) => ents.map((e) => e.key).join(",") === ENTRY_KEYS.join(",") && Object.keys(EXPECT).every((k) => count[k] === EXPECT[k]);
 export const TT_EXTRA = "require-trusted-types-for 'script'; trusted-types rpdx";
@@ -89,12 +92,18 @@ export const fieldsOf = (doc) => {
 };
 
 const at = (o, path) => path.reduce((v, k) => v[k], o);
-// picks: [{ path, kind, text }]。値を先に置き換え、キーは深い順に名前を変える（並びは保つ）
+// picks: [{ path, kind, text }]。値を先に置き換え、キーは深い順に名前を変える（並びは保つ）。
+// add は、path のキーを残し、すぐあとに、同じ値の印のキーを足す（値は、印を入れる前の写し）
 export const markDoc = (doc, picks) => {
   const root = picks.find((p) => p.path.length === 0);
   if (root) return root.text;
   let out = clone(doc);
-  for (const p of picks) if (p.kind !== "key") at(out, p.path.slice(0, -1))[p.path.at(-1)] = p.text;
+  for (const p of picks) if (p.kind !== "key" && p.kind !== "add") at(out, p.path.slice(0, -1))[p.path.at(-1)] = p.text;
+  for (const p of picks) if (p.kind === "add") {
+    const holder = at(out, p.path.slice(0, -1)), rows = Object.entries(holder);
+    for (const [k] of rows) delete holder[k];
+    for (const [k, v] of rows) { holder[k] = v; if (k === p.path.at(-1)) holder[p.text] = clone(at(doc, p.path)); }
+  }
   for (const p of picks.filter((q) => q.kind === "key").sort((a, b) => b.path.length - a.path.length)) {
     const holder = at(out, p.path.slice(0, -1));
     const renamed = {};
@@ -112,7 +121,8 @@ const dropCaches = () => {
   R.engine.clearCaches(); R.danger.clearCaches(); R.psy.clearCaches(); R.physio.clearCaches();
 };
 
-export const buildSamples = () => {
+// alter は、試験が見本の操作を替えるための口（操作の名前と、何番目の試合か → 結果を替える関数。null なら、その操作を抜く）
+export const buildSamples = ({ alter = () => undefined } = {}) => {
   const R = RPDX, G = R.generic, S = R.subs, SCN = R.scenlib, E = R.engine, L = R.live;
   dropCaches();
   const tpl = G.templateMatch();
@@ -127,21 +137,33 @@ export const buildSamples = () => {
   const cm = G.createMatch(cfg);
 
   // 上書きをすべての種類で含むシナリオ（画面の操作と同じ関数で作る）
-  const whatIf = (m) => {
+  const whatIf = (m, nth) => {
     const [a, b] = m.teamOrder;
     let sc = S.fromActual(m, "what-if");
-    const step = (r) => { if (r && r.validation && r.validation.ok) sc = r.scenario; };
+    // 断られた操作をとばさない（見本が、だまって痩せるため）。断られたら、見本の操作のほうを直す
+    const step = (name, run) => {
+      const other = alter(name, nth);
+      if (other === null) return;
+      const r = other ? other(run()) : run();
+      if (!(r && r.validation && r.validation.ok)) throw new Error("見本の操作が断られた: " + name);
+      sc = r.scenario;
+    };
     const onAt = (team, t) => Object.values(E.rosterAt(m, sc, team, t).assign);
     const outfield = (team, t) => onAt(team, t).filter((n) => m.teams[team].squad.find((p) => p.no === n)?.pos !== "GK");
     const bench = (team, t) => m.teams[team].squad.map((p) => p.no).filter((n) => !onAt(team, t).includes(n));
     const t60 = S.minuteToT(m, 60), t70 = S.minuteToT(m, 70);
-    step(S.withSub(m, sc, a, { t: t60, out: outfield(a, t60)[0], in: bench(a, t60)[0] }));
-    step(S.withFormation(m, sc, b, 30, onAt(b, 0).length === 11 ? "433" : "442"));
-    step(S.withTweak(m, sc, a, Object.keys(E.rosterAt(m, sc, a, 0).assign)[3], 0.02, 0.01));
-    step(S.withOutage(m, sc, b, { t: t70, no: outfield(b, t70).at(-1), kind: "red-card" }));
-    step(S.withShockGoal(m, sc, { t: S.minuteToT(m, 20), team: a, kind: "keeper-error" }));
-    const g = E.eventsOf(m, E.actualScenario(m)).find((e) => e.type === "goal");
-    if (g) step(S.withRemoveGoal(m, sc, { team: g.team, t: g.t }));
+    // 後半に記録の交代が在れば、その 1 つ目と同じ時刻に足す（交代の窓を増やさないため）。無ければ 60 分
+    const later = sc.subs[a].map((x) => x.t).filter((t) => t > m.time.h2.start);
+    const tSub = later.length ? Math.min(...later) : t60;
+    step("sub", () => S.withSub(m, sc, a, { t: tSub, out: outfield(a, tSub)[0], in: bench(a, tSub)[0] }));
+    step("formation", () => S.withFormation(m, sc, b, 30, onAt(b, 0).length === 11 ? "433" : "442"));
+    step("tweak", () => S.withTweak(m, sc, a, Object.keys(E.rosterAt(m, sc, a, 0).assign)[3], 0.02, 0.01));
+    step("outage", () => S.withOutage(m, sc, b, { t: t70, no: outfield(b, t70).at(-1), kind: "red-card" }));
+    step("shock", () => S.withShockGoal(m, sc, { t: S.minuteToT(m, 20), team: a, kind: "keeper-error" }));
+    step("remove", () => {
+      const g = E.eventsOf(m, E.actualScenario(m)).find((e) => e.type === "goal");
+      return g && S.withRemoveGoal(m, sc, { team: g.team, t: g.t });
+    });
     // 能力値・名前の上書き（画面の「適用」と同じ形）
     const pa = m.teams[a].squad[1];
     sc.attrOverrides = { [a]: { [pa.no]: { pac: 80, sta: 70, def: 60, att: 75, tec: 72, aer: 55 } } };
@@ -150,11 +172,9 @@ export const buildSamples = () => {
     // 編集フレーム（画面の編集モードと同じ関数）。1 人とボールを動かして編集の記録も作る
     const tf = S.minuteToT(m, 25);
     const frame = E.editFrameAt(m, sc, tf);
-    const p0 = frame.players.find((p) => p.onPitch && p.team === a);
-    if (p0) p0.x += 3;
-    if (frame.ball) frame.ball.x += 2;
-    const fr = SCN.scenarioFromFrame(m, frame, sc);
-    if (fr.validation.ok) sc = fr.scenario;
+    frame.players.find((p) => p.onPitch && p.team === a).x += 3;
+    frame.ball.x += 2;
+    step("frame", () => SCN.scenarioFromFrame(m, frame, sc));
     sc.label = "what-if";
     return { sc, frame: E.editFrameAt(m, sc, tf) };
   };
@@ -179,6 +199,13 @@ export const buildSamples = () => {
     const on = st.filter((p) => p.onPitch && !gk.has(p.no)).map((p) => p.no);
     const bn = lm().teams[lb].squad.map((p) => p.no).filter((n) => !gk.has(n) && !st.some((p) => p.no === n && p.onPitch));
     s = L.withSub(s, { t: 1500, team: lb, out: on[0], in: bn[0] });
+    // 区切りの交代（brk）→ 時計合わせ（synced）→ 延長の得点（h3・h4）→ 時計を止める、の順
+    // （時計合わせが先だと brk が付かない。止めないと、開き直したときの時計が、壁の時計の分だけ進む）
+    const X = lm().time;
+    s = L.withSub(s, { t: X.h3.start, team: lb, out: on[1], in: bn[1] });
+    s = L.withClock(s, "sync", T0 + 1000, X.h4.start + 360);
+    for (const [k, team] of [["h3", la], ["h4", lb]]) s = L.withEvent(s, { t: X[k].start + 300, type: "goal", team, label: "⚽ 得点" });
+    s = L.withClock(s, "pause", T0 + 2000);
   }
   const kick = (team, kicker, cell, scored) => ({ kicker, gk: 1, approach: "L", gkMove: "R", cell, scored, approachAt: 0, gkMoveAt: 0, kickAt: 0, team });
   s = L.withPenalty(s, { ...kick(lb, lm().teams[lb].squad[9].no, 4, true), t: 1600 });
@@ -188,9 +215,9 @@ export const buildSamples = () => {
   const session = s;
   const liveMatch = L.matchOf(session);
 
-  const scTpl = whatIf(tpl);
-  const scReg = whatIf(reg);
-  const scCm = whatIf(cm);
+  const scTpl = whatIf(tpl, 1);
+  const scReg = whatIf(reg, 2);
+  const scCm = whatIf(cm, 3);
   const shootout = JSON.parse(SCN.serializeShootout(session, liveMatch));
   const shootout2 = JSON.parse(SCN.serializeShootout(L.withPk(session, kick(la, liveMatch.teams[la].squad[11].no, 0, false)), liveMatch, "2 回目"));
   dropCaches();
@@ -215,43 +242,54 @@ export const buildSamples = () => {
 /* ==================== 入口ごとの受け付け（node 側） ==================== */
 // 画面の経路と同じ順で確かめる（形 → 控えを消す → 候補で解析）。ここで通るものだけを「通る印」にする。
 // shape は形だけの速い確かめ（1 欄ずつ使う）、full は画面と同じ経路（組み合わせを確かめる）
-const safe = (f) => (d, orig) => { try { return !!f(d, orig); } catch { return false; } finally { dropCaches(); } };
+// 例外は「断られた」と数えない（印の計画の側で受けて、不合格にする。確かめ方が壊れたことと、入口が断ったことを混ぜない）
+// made は、full と同じ経路で作った物（足した印が、どれかのキーに残っているかを見る）
+const clean = (f) => (d, orig) => { try { return f(d, orig); } finally { dropCaches(); } };
 // どの試合に当てる文書か（印で当てる先が変わると、上書きが読み飛ばされて画面に出なくなる）
 const routeOf = (doc) => (doc && doc.customMatch ? "custom" : doc && typeof doc.match === "string" && Object.hasOwn(RPDX.data.MATCHES, doc.match) ? doc.match : "template");
-const fullBundle = (doc, orig) => {
+// 断られたら null。通れば、その入口で作った物の並び（関数は、見るときにだけ作る）
+const viaBundle = (doc, orig) => {
   const R = RPDX;
-  if (!R.inputs.bundle(doc).ok) return false;
-  if (orig && routeOf(doc) !== routeOf(orig)) return false;
+  if (!R.inputs.bundle(doc).ok) return null;
+  if (orig && routeOf(doc) !== routeOf(orig)) return null;
   dropCaches();
   let cand = R.generic.templateMatch();
   if (doc.customMatch) cand = R.generic.createMatch(doc.customMatch);
   else if (typeof doc.match === "string" && Object.hasOwn(R.data.MATCHES, doc.match)) cand = R.data.MATCHES[doc.match];
   const r = R.scenlib.parseBundle(cand, doc);
-  return !r.error && !!r.validation && r.validation.ok;
+  return !r.error && !!r.validation && r.validation.ok ? [cand, r.scenario, ...(r.live ? [() => R.live.matchOf(r.live)] : [])] : null;
 };
-const fullLive = (doc) => {
+const viaLive = (doc) => {
   const R = RPDX;
-  if (!R.inputs.bundle(doc).ok || !doc.live) return false;
+  if (!R.inputs.bundle(doc).ok || !doc.live) return null;
   dropCaches();
   const cand = doc.customMatch ? R.generic.createMatch(doc.customMatch) : R.generic.templateMatch();
   const r = R.scenlib.parseBundle(cand, doc);
-  if (!r || r.error || !r.live) return false;
-  R.live.matchOf(r.live);
-  return true;
+  if (!r || r.error || !r.live) return null;
+  return [cand, r.scenario, R.live.matchOf(r.live)];
 };
-const ACCEPT = {
-  bundle: { shape: safe((d) => RPDX.inputs.bundle(d).ok), full: safe(fullBundle) },
-  live: { shape: safe((d) => RPDX.inputs.bundle(d).ok && d.live), full: safe(fullLive) },
-  scenario: { shape: safe((d) => RPDX.inputs.scenario(d).ok),
-    full: safe((d) => RPDX.scenlib.parse(RPDX.generic.templateMatch(), JSON.stringify(d)).validation.ok) },
-  cfg: { shape: safe((d) => RPDX.inputs.matchCfg(d).ok), full: safe((d) => RPDX.inputs.matchCfg(d).ok && RPDX.generic.createMatch(d)) },
-  shootout: { shape: safe((d) => !RPDX.scenlib.parseShootout(JSON.stringify(d)).error) },
-  pkStore: { shape: safe((d) => { const v = RPDX.scenlib.pkStoreView(JSON.stringify(d)); return !v.parseError && !v.notArray && v.rejected === 0; }) },
+// 形を先に見る（parse は、形で断るときも例外を投げるため）
+const viaScenario = (doc) => {
+  if (!RPDX.inputs.scenario(doc).ok) return null;
+  const r = RPDX.scenlib.parse(RPDX.generic.templateMatch(), JSON.stringify(doc));
+  return r.validation.ok ? [r.scenario] : null;
+};
+const viaCfg = (doc) => (RPDX.inputs.matchCfg(doc).ok ? [RPDX.generic.createMatch(doc)] : null);
+const route = (shape, via) => ({ shape: clean(shape), full: clean((d, orig) => !!via(d, orig)),
+  made: clean((d, orig) => (via(d, orig) || []).map((x) => (typeof x === "function" ? x() : x))) });
+export const ACCEPT = {
+  bundle: route((d) => RPDX.inputs.bundle(d).ok, viaBundle),
+  live: route((d) => RPDX.inputs.bundle(d).ok && !!d.live, viaLive),
+  scenario: route((d) => RPDX.inputs.scenario(d).ok, viaScenario),
+  cfg: route((d) => RPDX.inputs.matchCfg(d).ok, viaCfg),
+  shootout: { shape: clean((d) => !RPDX.scenlib.parseShootout(JSON.stringify(d)).error) },
+  pkStore: { shape: clean((d) => { const v = RPDX.scenlib.pkStoreView(JSON.stringify(d)); return !v.parseError && !v.notArray && v.rejected === 0; }) },
   any: { shape: () => true },
 };
 
 /* ============================ 入口（付録 B） ============================ */
 // docs: その入口へ渡す文書。accept: 通るかを決める関数。shows: 印の文字が画面に出るはずか
+// unsent: 渡さない欄（e4 の play は、どの読み込みでも試験の側が 0 に決めて渡す）。増やすと secfields.test が落ちる
 // load: 文書を渡す手順。url … クエリ、storage … 読み込む前に入れる端末内の保存、acts … 読み込んだあとの操作
 const enc2 = (o) => encodeURIComponent(encodeURIComponent(JSON.stringify(o)));
 const js = (v) => JSON.stringify(v);
@@ -278,6 +316,15 @@ export const LS = { scenario: "rpdx.scenario.v1", live: "rpdx.live.autosave.v1",
 
 const paste = (doc) => [`(() => { document.querySelector("#customJson").value = ${js(JSON.stringify(doc))}; return 1; })()`, click("#customLoad"), "wait:200"];
 const showHist = `(() => { const h = document.querySelector("#pkHist"); if (h.style.display !== "none") document.querySelector("#pkHistory").click(); document.querySelector("#pkHistory").click(); return 1; })()`;
+// ライブの名簿の窓（「名簿をくわしく編集」）を開き、文書 l の名簿の XI に足した印が、2 つとも在ることを見る（再開のあとは、このボタンは画面では隠れている。試験だけが押す）。
+// 窓の字は、押す前に戻してから閉じる（引用符の無い短い印は、閉じた窓の字からも「見えた印」に数えられるため）
+const liveRoster = (m) => {
+  const want = Object.entries(m.ids).filter(([, x]) => x.doc === "l" && x.kind === "add" && x.path[0] === "live" && x.path.at(-2) === "xi").map(([id]) => +id);
+  return `(() => { const box = document.querySelector("#customJson"), btn = document.querySelector("#liveEditRoster"), before = box.value;
+  btn.click(); const got = ${js(want)}.filter((x) => box.value.includes("q" + x + "z;")).length, open = document.querySelector("#modalCustom").classList.contains("open"); box.value = before;
+  document.querySelectorAll(".modal-back.open").forEach((x) => x.classList.remove("open"));
+  if (!open || got !== 2 || ${want.length} !== 2) throw new Error("no roster marks"); return 1; })()`;
+};
 const SETS = ["all", "keys", "ok"];          // 渡す順（最後に通る文書を渡し、その状態で画面を回る）
 
 // seen: 見えた印の数の下限（いまの見本で見える数のおよそ 9 割）。seenAll は全画面を回すページの下限
@@ -288,7 +335,7 @@ export const entries = (smp) => [
     loads: (m) => SETS.map((k) => ({ url: `&data=${enc2(m[k].d)}` })) },
   { key: "e3", seen: 1, docs: { d: smp.scenario }, accept: { d: ACCEPT.scenario }, shows: true,
     loads: (m) => SETS.map((k) => ({ url: `&scenario=${enc2(m[k].d)}` })) },
-  { key: "e4", seen: 0, docs: { d: smp.params }, accept: { d: ACCEPT.any }, shows: false,
+  { key: "e4", seen: 0, docs: { d: smp.params }, accept: { d: ACCEPT.any }, shows: false, unsent: ["d/play"],
     loads: (m) => SETS.map((k) => ({ url: "&" + new URLSearchParams(Object.entries(m[k].d).filter(([q]) => q !== "play")).toString() })) },
   { key: "e5", seen: 72, docs: { d: smp.cfg }, accept: { d: ACCEPT.cfg }, shows: true,
     loads: (m) => [{ acts: [click("#btnCustom"), ...paste(m.all.d), ...paste(m.keys.d), click("#btnCustom"), ...paste(m.ok.d), closeModals] }] },
@@ -308,7 +355,7 @@ export const entries = (smp) => [
       setLs(LS.scenario, JSON.stringify(m.ok.s)), click("#bundleRestore"), "wait:500", noHold("#bundleHold"), closeModals,
       enterLive, "wait:300", discardHold("#liveHold"),
       setLs(LS.live, JSON.stringify(m.keys.l)), click("#liveResume"), "wait:400", noHold("#liveHold"),
-      setLs(LS.live, JSON.stringify(m.ok.l)), click("#liveResume"), "wait:500", noHold("#liveHold")] }] },
+      setLs(LS.live, JSON.stringify(m.ok.l)), click("#liveResume"), "wait:500", noHold("#liveHold"), liveRoster(m)] }] },
   { key: "e9", seen: 8, docs: { d: smp.pkStore }, accept: { d: ACCEPT.pkStore }, shows: true,
     loads: (m) => [{ storage: { [LS.pk]: JSON.stringify(m.all.d) }, acts: [enterLive, "wait:300", openPk, "wait:200", showHist, "wait:100",
       setLs(LS.pk, JSON.stringify(m.keys.d)), showHist, "wait:100", setLs(LS.pk, JSON.stringify(m.ok.d)), showHist, "wait:100"] }] },
@@ -320,6 +367,10 @@ export const entries = (smp) => [
 const tryOne = (work, f, text, check) => {
   if (f.path.length === 0) return check(text);
   const holder = at(work, f.path.slice(0, -1)), k = f.path.at(-1);
+  if (f.kind === "add") {
+    holder[text] = holder[k];
+    try { return check(work); } finally { delete holder[text]; }
+  }
   if (f.kind !== "key") {
     const old = holder[k];
     holder[k] = text;
@@ -330,75 +381,280 @@ const tryOne = (work, f, text, check) => {
   put(k, text);
   try { return check(work); } finally { put(text, k); }
 };
-// 組み合わせで断られたら、通らない欄を探して外す（半分ずつに分ける）。最後に組み合わせ全体を確かめる
-const halve = (doc, picks, full) => {
-  if (!picks.length || full(markDoc(doc, picks), doc)) return picks;
-  if (picks.length === 1) return [];
-  const mid = picks.length >> 1;
-  return [...halve(doc, picks.slice(0, mid), full), ...halve(doc, picks.slice(mid), full)];
-};
-const keepTogether = (doc, picks, full) => {
-  let kept = halve(doc, picks, full);
-  // 欄どうしの組み合わせで断られるときは、通る塊だけを順に足す
-  if (kept.length && !full(markDoc(doc, kept), doc)) {
-    const size = Math.max(1, Math.ceil(kept.length / 16));
-    let acc = [];
-    for (let i = 0; i < kept.length; i += size) { const next = [...acc, ...kept.slice(i, i + size)]; if (full(markDoc(doc, next), doc)) acc = next; }
-    kept = acc;
-  }
-  return kept;
+// 全部で通れば全部。断られたら半分に分けて順に足し、1 つになって断られた物だけを外す
+const growPicks = (doc, picks, pass, start = []) => {
+  const grow = (acc, list) => {
+    if (!list.length) return acc;
+    const next = [...acc, ...list];
+    if (pass(markDoc(doc, next))) return next;
+    if (list.length === 1) return acc;
+    const mid = list.length >> 1;
+    return grow(grow(acc, list.slice(0, mid)), list.slice(mid));
+  };
+  return grow(start, picks);
 };
 const isUnder = (p, q) => q.length > p.length && p.every((x, i) => x === q[i]);
 
-// 1 つの文書について、入口の確認を通る欄を選ぶ（同じ文書と規則の組は 1 回だけ計算する）
+// 外から来た文字がキーになる入れ物。ここに決めて書く（一覧の側から行を消しても、見なくならないように）。
+//   xi（XI の枠）・assign（並びの枠）・tweaks（微調整の枠。?scenario= では w）・stats（スタッツの行）・
+//   attrOverrides と nameOverrides（背番号）。チームの記号がキーになる入れ物は、別に TEAM_BOX
+export const OUTER = Object.freeze(["xi", "assign", "tweaks", "stats", "attrOverrides", "nameOverrides"]);
+const outerBox = (box) => {
+  const a = box.at(-1), b = box.at(-2);
+  if (a === "xi" || a === "assign") return a;
+  if (b === "tweaks" || (b === "w" && box.length === 2)) return "tweaks";
+  if (b === "attrOverrides" || b === "nameOverrides") return b;
+  return b === "stats" && typeof a === "number" ? "stats" : null;
+};
+const STAT_NAMES = new Set(["key", "src"]);          // スタッツの行の、決まった項目の名前
+const isOuterKey = (path) => { const box = outerBox(path.slice(0, -1)); return !!box && !(box === "stats" && STAT_NAMES.has(path.at(-1))); };
+const TEAM_BOX = new Set(["subs", "lineup", "tweaks", "attrOverrides", "nameOverrides", "outages", "roster", "teams", "order", "pkOrder"]);
+const TEAM_BOX_SHORT = new Set(["s", "u", "w", "g"]);  // ?scenario= の、いちばん上の段だけ
+const isTeamKey = (path) => TEAM_BOX.has(path.at(-2)) || (path.length === 2 && TEAM_BOX_SHORT.has(path[0]));
+// 場所の形: 番号・チームの記号・背番号・外から来た文字のキーを * に替えた字
+export const shapeOf = (path) => (path.length ? path.map((k, i) => {
+  const p = path.slice(0, i + 1);
+  return typeof k === "number" || isOuterKey(p) || isTeamKey(p) ? "*" : k;
+}).join(".") : "（全体）");
+// 足す印: 外から来た文字がキーになる入れ物ごとに 1 つ。始めのキー（決まった名前を除く）の、すぐあとに足す
+const addsOf = (fields) => {
+  const seen = new Set(), out = [];
+  for (const f of fields) {
+    if (f.kind !== "key" || !isOuterKey(f.path)) continue;
+    const box = JSON.stringify(f.path.slice(0, -1));
+    if (!seen.has(box)) { seen.add(box); out.push({ path: f.path, kind: "add" }); }
+  }
+  return out;
+};
+
+// 1 つの文書について、入口の確認を通る欄を選ぶ（同じ文書と規則の組は 1 回だけ計算する）。外した物は訳をつけて返す。
+// 訳は 4 つ。この順に決める: 1 = 1 つだけで、形の確認が断る / 2 = 1 つだけで、画面と同じ経路が断る /
+//   3 = 組み合わせで断られる / 4 = 中に印のあるキーの上
+// how の trial・grow・outerFirst・add は、試験が前の選び方と比べるための口（製品の回では既定のまま）
+const HOW = { mark: spot, short: spotShort, trial: (i) => 99999 - i, grow: growPicks, outerFirst: true, add: true };
 const chosenCache = new Map();
-const chooseFields = (doc, acc, mark, short) => {
-  const hit = (chosenCache.get(doc) || []).find((c) => c.acc === acc && c.mark === mark && c.short === short);
+const chooseFields = (doc, acc, how) => {
+  const hit = (chosenCache.get(doc) || []).find((c) => c.acc === acc && Object.keys(HOW).every((k) => c.how[k] === how[k]));
   if (hit) return hit.res;
-  const P = 99999;                                   // 長さを確かめるときの仮の番号（桁が一番多い）
-  const fields = fieldsOf(doc);
-  const full = acc.full || acc.shape;
+  const { mark, short, trial, grow, outerFirst, add } = how;
+  const res = { fields: fieldsOf(doc), ok: [], keys: [], out: [], faults: [], calls: 0 };
+  const ask = (f) => (d) => { try { return !!f(d, doc); } catch { res.faults.push("受け付けが例外を投げた"); return false; } };
+  const shape = ask(acc.shape), fullOnce = ask(acc.full || acc.shape);
+  const full = (d) => { res.calls++; return fullOnce(d); };
   const work = clone(doc);
-  // 値と数（長い印が通らなければ短い印）
+  if (!shape(work) || !full(clone(doc))) res.faults.push("印を入れる前の文書が通らない");
+  // 仮の番号は、欄ごとに変える（本当に入れるときと同じ。同じだと、同じ入れ物の 2 つのキーが 1 つに重なる）。桁はいちばん多い
+  const cands = [...res.fields, ...(add ? addsOf(res.fields) : [])].map((f, i) => ({ ...f, no: trial(i) }));
+  const drop = (f, why) => res.out.push({ path: f.path, kind: f.kind, why });
+  const alone = (f) => full(markDoc(doc, [f]));
+  // 外から来た文字のキーを先頭に並べてから足す（決まった名前に負けて外れないように）
+  const settle = (list) => {
+    const outer = (f) => outerFirst && f.kind !== "text" && f.kind !== "num" && isOuterKey(f.path);
+    const order = [...list.filter(outer), ...list.filter((f) => !outer(f))];
+    // full は重い（1 回 約 0.4 秒の文書が在る）ので、先に形の確認だけで選び、そのあと full で選ぶ。full で外れた物が在れば、残りをもう 1 度足してみる
+    const pre = grow(doc, order, shape);
+    let kept = grow(doc, pre, full);
+    if (kept.length < pre.length) kept = grow(doc, order.filter((f) => !kept.includes(f)), full, kept);
+    const has = new Set(kept);
+    for (const f of list) if (!has.has(f)) drop(f, alone(f) ? 3 : 2);
+    return kept;
+  };
+  // 値と数（長い印が通らなければ短い印）と、足す印
   const vals = [];
-  for (const f of fields.filter((x) => x.kind !== "key")) {
-    const mk = [mark, short].find((m) => tryOne(work, f, m(P), acc.shape));
-    if (mk) vals.push({ ...f, mk });
+  for (const f of cands.filter((x) => x.kind !== "key")) {
+    const mk = (f.kind === "add" ? [mark] : [mark, short]).find((m) => tryOne(work, f, m(f.no), shape));
+    if (mk) vals.push({ ...f, mk, text: mk(f.no) }); else drop(f, 1);
   }
-  const keptV = keepTogether(doc, vals.map((v) => ({ ...v, text: v.mk(P) })), full);
-  // キー（深い順。すでに印のあるキーの上のキーは変えない）
-  const chosen = [];
-  for (const f of fields.filter((x) => x.kind === "key").sort((a, b) => b.path.length - a.path.length)) {
-    if (chosen.some((c) => isUnder(f.path, c.path))) continue;
-    if (tryOne(work, f, mark(P), acc.shape)) chosen.push({ ...f, mk: mark });
+  res.ok = settle(vals);
+  // キー（深い順。選んだキーの上のキーは分けておき、中の印が決まったあとで見る）
+  const chosen = [], above = [];
+  for (const f of cands.filter((x) => x.kind === "key").sort((a, b) => b.path.length - a.path.length)) {
+    const p = { ...f, mk: mark, text: mark(f.no) };
+    if (!tryOne(work, p, p.text, shape)) drop(p, 1);
+    else (chosen.some((c) => isUnder(p.path, c.path)) ? above : chosen).push(p);
   }
-  const keptK = keepTogether(doc, chosen.map((v) => ({ ...v, text: v.mk(P) })), full);
-  const res = { fields, keptV, keptK };
-  chosenCache.set(doc, [...(chosenCache.get(doc) || []), { acc, mark, short, res }]);
+  res.keys = settle(chosen);
+  for (const p of above) {
+    if (!alone(p)) drop(p, 2);
+    else if (res.keys.some((c) => isUnder(p.path, c.path))) drop(p, 4);
+    else if (full(markDoc(doc, [...res.keys, p]))) res.keys.push(p);     // 中の印が、組み合わせで全部外れたとき
+    else drop(p, 3);
+  }
+  chosenCache.set(doc, [...(chosenCache.get(doc) || []), { acc, how, res }]);
   return res;
 };
 
-// 入口の文書に印を入れる。番号はページの中で重ならないように振る。ids[n] = { doc, path, kind, set, text }
+// 入口の文書に印を入れる。番号はページの中で重ならないように振る。ids[n] = { doc, path, kind, set, text, long }
 //   all  … すべての欄（値もキーも）。入口の確認で断られるか、知らない項目として読み飛ばされるはず
-//   keys … キーだけ。入口の確認を通るものを残す（深いキーを先に。中に印のあるキーは変えない）
-//   ok   … 値と数の欄だけ。入口の確認を通るものを残す（長い印が通らなければ短い印）
-export const planMarks = (entry, { mark = spot, short = spotShort, name = spotName } = {}) => {
+//   keys … キーだけ。入口の確認を通るものを残す（深いキーを先に。上のキーは、中に印が 1 つも残らなかったときだけ、足してみる）
+//   ok   … 値と数の欄と、足す印（kind = add）。入口の確認を通るものを残す（長い印が通らなければ短い印）
+// dropped = 外した欄 { doc, path, kind, why }、faults = 計画そのものの不合格、reach = 入口のあとまで届いた足した印の番号
+export const planMarks = (entry, { name = spotName, ...over } = {}) => {
+  const how = { ...HOW, ...over };
   let n = 0;
-  const ids = {};
+  const ids = {}, dropped = [], faults = [], reach = new Set();
   const all = {}, ok = {}, keys = {};
-  let fieldCount = 0;
+  let fieldCount = 0, calls = 0;
   for (const [dk, doc] of Object.entries(entry.docs)) {
-    const { fields, keptV, keptK } = chooseFields(doc, entry.accept[dk], mark, short);
-    fieldCount += fields.length;
-    all[dk] = markDoc(doc, fields.map((f) => { const id = ++n; ids[id] = { doc: dk, path: f.path, kind: f.kind, set: "all", text: mark(id) }; return { ...f, text: mark(id) }; }));
-    const number = (list, set) => list.map((v) => { const id = ++n; const text = v.mk(id); ids[id] = { doc: dk, path: v.path, kind: v.kind, set, text }; return { ...v, text }; });
-    keys[dk] = markDoc(doc, number(keptK, "keys"));
-    ok[dk] = markDoc(doc, number(keptV, "ok"));
+    const acc = entry.accept[dk], c = chooseFields(doc, acc, how);
+    fieldCount += c.fields.length;
+    calls += c.calls;
+    for (const x of new Set(c.faults)) faults.push(`${dk}: ${x}`);
+    for (const x of c.out) dropped.push({ doc: dk, ...x });
+    all[dk] = markDoc(doc, c.fields.map((f) => { const id = ++n; ids[id] = { doc: dk, path: f.path, kind: f.kind, set: "all", text: how.mark(id) }; return { ...f, text: how.mark(id) }; }));
+    const number = (list, set) => list.map((v) => { const id = ++n; const text = v.mk(id); ids[id] = { doc: dk, path: v.path, kind: v.kind, set, text, long: v.mk === how.mark }; return { ...v, text }; });
+    keys[dk] = markDoc(doc, number(c.keys, "keys"));
+    ok[dk] = markDoc(doc, number(c.ok, "ok"));
+    // 番号を振ったあとの、本当に渡す文書が通ること
+    try {
+      for (const [set, d] of [["keys", keys[dk]], ["ok", ok[dk]]]) if (!(acc.full || acc.shape)(d, doc)) faults.push(`${dk}: 本当に渡す文書が通らない（${set}）`);
+      const added = Object.entries(ids).filter(([, x]) => x.doc === dk && x.kind === "add");
+      if (added.length) {
+        const have = keysIn(acc.made(ok[dk], doc));
+        for (const [id, x] of added) if (have.has(x.text)) reach.add(id);
+      }
+    } catch { faults.push(`${dk}: 本当に渡す文書で例外が出た`); }
   }
   const names = [];
   for (let i = 0; i < (entry.names || 0); i++) { const id = ++n; names.push(name(id)); ids[id] = { doc: "file", path: [i], kind: "name", set: "name", text: name(id) }; }
-  return { all, ok, keys, name: names, ids, fieldCount };
+  if (n > 9999) faults.push("印の番号が 5 桁になった");            // 仮の番号（5 桁）より短いことが、長さの確かめの前提
+  return { all, ok, keys, name: names, ids, fieldCount, dropped, faults, reach, calls };
 };
+// 入れ物の中の、すべてのキー
+const keysIn = (root) => {
+  const out = new Set(), seen = new Set(), stack = [root];
+  while (stack.length) {
+    const v = stack.pop();
+    if (v === null || typeof v !== "object" || seen.has(v)) continue;
+    seen.add(v);
+    for (const k of Object.keys(v)) { out.add(k); stack.push(v[k]); }
+  }
+  return out;
+};
+
+/* ==================== 印の計画の合否（一覧 secfields.mjs と比べる） ==================== */
+export const LISTS = Object.freeze({ PLAN, MAY_DROP, MUST_MARK });
+const KINDS = ["key", "add", "val"];
+const kindOf = (k) => (k === "text" || k === "num" ? "val" : k);
+// 文書ごとの欄の数（印を選ばずに数えるので速い）: { d: { key, add, val } }
+export const fieldCounts = (entry) => Object.fromEntries(Object.entries(entry.docs).map(([dk, doc]) => {
+  const fields = fieldsOf(doc), keys = fields.filter((f) => f.kind === "key").length;
+  return [dk, { key: keys, add: addsOf(fields).length, val: fields.length - keys }];
+}));
+// 欄の数とファイル名の数が、一覧と同じか。違う所を返す
+export const countsDiffer = (ents, plan = PLAN) => ents.flatMap((e) => {
+  const row = plan[e.key], got = fieldCounts(e);
+  if (!row) return [`${e.key}: 一覧に無い`];
+  return [...((row.names || 0) === (e.names || 0) ? [] : [`${e.key}: ファイル名の数`]),
+    ...[...new Set([...Object.keys(got), ...Object.keys(row.docs)])].flatMap((dk) => KINDS
+      .filter((k) => (got[dk]?.[k] ?? 0) !== (row.docs[dk]?.[k]?.[0] ?? 0)).map((k) => `${e.key}/${dk}: ${k} の欄の数`))];
+});
+export const widestOf = (ents) => {
+  const n = (e) => Object.values(e.docs).reduce((a, d) => a + fieldsOf(d).length, 0);
+  return ents.reduce((a, e) => (n(e) > n(a) ? e : a), ents[0]);
+};
+// 計画 1 つを、一覧と同じ形に数え直す。
+//   plan … 種類ごとに [欄の数, 入った数, 訳 1, 訳 2, 訳 3, 訳 4, 指紋]（値だけは、入った数が [長い印, 短い印] の 2 つ）
+//   drop … 訳 2〜4 で外れた所 [種類, 場所の形, 訳, 数]。must … 外から来た文字のキー { 形: { in, reach, out } }
+//   rows … 指紋の元の並び「場所の形・種類・結果・数」
+export const tallyOf = (entry, plan) => Object.fromEntries(Object.entries(entry.docs).map(([dk, doc]) => {
+  const counts = fieldCounts(entry)[dk], per = new Map(), must = {}, drop = [], wrong = [];
+  const put = (path, kind, res) => { const k = [shapeOf(path), kind, res].join("\t"); per.set(k, (per.get(k) || 0) + 1); };
+  const spotOf = (path) => (must[shapeOf(path)] ??= { in: 0, reach: 0, out: [0, 0, 0, 0] });
+  const starred = (path) => shapeOf(path).endsWith("*");
+  for (const f of fieldsOf(doc)) if (f.kind === "key" && starred(f.path)) spotOf(f.path);
+  for (const [id, x] of Object.entries(plan.ids)) {
+    if (x.doc !== dk || (x.set !== "keys" && x.set !== "ok")) continue;
+    const kind = kindOf(x.kind);
+    put(x.path, kind, kind === "val" ? (x.long ? "長い印" : "短い印") : "入った");
+    if (kind === "add") { spotOf(x.path).in++; if (plan.reach.has(id)) spotOf(x.path).reach++; }
+  }
+  for (const x of plan.dropped) {
+    if (x.doc !== dk) continue;
+    put(x.path, kindOf(x.kind), "訳 " + x.why);
+    if (x.kind === "key" && starred(x.path)) spotOf(x.path).out[x.why - 1]++;
+  }
+  const lines = [...per].map(([k, n]) => [...k.split("\t"), n]);
+  const out = {};
+  for (const kind of KINDS) {
+    if (!counts[kind]) continue;
+    const mine = lines.filter((r) => r[1] === kind), sum = (res) => mine.filter((r) => r[2] === res).reduce((a, r) => a + r[3], 0);
+    const got = [...(kind === "val" ? ["長い印", "短い印"] : ["入った"]), "訳 1", "訳 2", "訳 3", "訳 4"].map(sum);
+    if (got.reduce((a, b) => a + b, 0) !== counts[kind]) wrong.push(`${dk}: ${kind} の数が、欄の数と合わない`);
+    out[kind] = [counts[kind], ...got, sha256(mine.map((r) => r.join("\t")).sort().join("\n")).slice(0, 16)];
+  }
+  for (const [shape, kind, res, n] of lines)
+    if (/^訳 [234]$/.test(res) && !(kind !== "val" && shape.endsWith("*"))) drop.push([kind, shape, +res.slice(2), n]);
+  const rows = lines.map((r) => r.join("\t") + (r[1] === "add" ? `\t届いた ${must[r[0]].reach}` : "")).sort();
+  return [dk, { plan: out, drop, must, rows, wrong }];
+}));
+// 一覧そのものの決まり。外から来た文字のキーを「外れてよい」に置けない・入れ物の行を消せない
+export const listFaults = ({ PLAN, MAY_DROP, MUST_MARK }, known = ENTRY_KEYS) => {
+  const why = [];
+  for (const k of [...Object.keys(PLAN), ...Object.keys(MAY_DROP), ...Object.keys(MUST_MARK)]) if (!known.includes(k.split("/")[0])) why.push("知らない入口の行: " + k);
+  for (const [k, rows] of Object.entries(MAY_DROP)) for (const [kind, shape, reason, n, note] of rows) {
+    if (kind !== "val" && shape.endsWith("*")) why.push(`${k}: 外から来た文字のキーは、外れてよい所に置けない`);
+    if (![2, 3, 4].includes(reason) || !(n > 0) || !note) why.push(`${k}: 訳か数の無い行`);
+  }
+  const shapes = Object.values(MUST_MARK).flatMap((m) => Object.keys(m));
+  // 場所の形の終わりから 2 つ（背番号と微調整の入れ物は、間にチームの記号の * が入る）で、どの入れ物の行かを見る
+  const tail = { xi: /(^|\.)xi\.\*$/, assign: /(^|\.)assign\.\*$/, tweaks: /(^|\.)(tweaks|w)\.\*\.\*$/, stats: /(^|\.)stats\.\*\.\*$/,
+    attrOverrides: /(^|\.)attrOverrides\.\*\.\*$/, nameOverrides: /(^|\.)nameOverrides\.\*\.\*$/ };
+  for (const box of OUTER) if (!shapes.some((s) => tail[box].test(s))) why.push("入れ物の行が無い: " + box);
+  return why;
+};
+// 渡す手順の字に出てくる印の番号（長い印とファイル名は q番号z、短い印は data-sp=番号>。URL の中では記号が変わる）
+const sentIds = (loads) => {
+  const s = JSON.stringify(loads);
+  return new Set([...s.matchAll(/q(\d+)z|data-sp(?:=|%3D|%253D)(\d+)(?:>|%3E|%253E)/g)].map((m) => m[1] || m[2]));
+};
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// ents と plans（入口の名前 → planMarks の結果）を一覧と比べる。1 つでも違えば不合格（増えたときも）
+export const judgePlan = (ents, plans, lists = LISTS, { known = ENTRY_KEYS, unknown = [] } = {}) => {
+  const why = [...unknown.map((k) => "知らない名前: " + k), ...listFaults(lists, known), ...countsDiffer(ents, lists.PLAN)];
+  if (!ents.length) why.push("見る入口が無い");
+  let got = 0, need = 0;
+  const lost = [0, 0, 0, 0], tally = {};
+  const total = ([, ...r], kind) => r.slice(0, kind === "val" ? 2 : 1).reduce((a, b) => a + (b || 0), 0);
+  for (const e of ents) {
+    const plan = plans[e.key], row = lists.PLAN[e.key] || { docs: {} }, t = tally[e.key] = tallyOf(e, plan);
+    for (const x of plan.faults) why.push(`${e.key}/${x}`);
+    const names = plan.name.filter((x) => typeof x === "string").length;
+    if (names !== (row.names || 0)) why.push(`${e.key}: ファイル名の印の数`);
+    got += names; need += row.names || 0;
+    const sent = sentIds(e.loads(plan));
+    for (const [id, x] of Object.entries(plan.ids))
+      if (x.set !== "all" && !sent.has(id) && !(x.set === "ok" && (e.unsent || []).includes(`${x.doc}/${x.path.join(".")}`))) why.push(`${e.key}/${x.doc}: 渡す手順が印を落とした ${shapeOf(x.path)}`);
+    for (const x of plan.dropped) lost[x.why - 1]++;
+    for (const dk of new Set([...Object.keys(t), ...Object.keys(row.docs)])) {
+      const mine = t[dk] || { plan: {}, drop: [], must: {}, wrong: [] }, id = `${e.key}/${dk}`;
+      why.push(...mine.wrong.map((x) => `${e.key}/${x}`));
+      for (const kind of KINDS) {
+        const a = mine.plan[kind], b = row.docs[dk]?.[kind];
+        if (a) got += total(a, kind);
+        if (b) need += total(b, kind);
+        if (!same(a, b)) why.push(`${id}: ${kind} の数か指紋が、一覧と違う`);
+      }
+      const may = (lists.MAY_DROP[id] || []).map((r) => r.slice(0, 4));
+      for (const r of mine.drop) if (!may.some((x) => same(x, r))) why.push(`${id}: 一覧に無い外れ ${r.join(" ")}`);
+      for (const r of may) if (!mine.drop.some((x) => same(x, r))) why.push(`${id}: 使われない行 ${r.join(" ")}`);
+      const must = lists.MUST_MARK[id] || {};
+      for (const s of new Set([...Object.keys(mine.must), ...Object.keys(must)])) {
+        const a = mine.must[s], b = must[s];
+        if (!a || !b || a.in !== b.in || a.reach !== b.reach || !same(a.out, b.out)) why.push(`${id}: 外から来た文字のキーの数が、一覧と違う ${s}`);
+      }
+    }
+    // この入口に無い文書の行
+    for (const k of [...Object.keys(lists.MAY_DROP), ...Object.keys(lists.MUST_MARK)]) if (k.startsWith(e.key + "/") && !Object.hasOwn(t, k.slice(e.key.length + 1))) why.push("知らない文書の行: " + k);
+  }
+  return { ok: why.length === 0, got, need, lost, why, tally };
+};
+// 結びの行の、名前のあとの 3 つ。不合格の訳が 1 つでも在れば、数がそろっていても不合格の行にする
+export const planLine = (j) => [j.ok ? j.need : Math.min(j.got, j.need - 1), j.need,
+  `（外れた印 組み合わせ ${j.lost[2]}・上 ${j.lost[3]}・1 つだけで断られる ${j.lost[0] + j.lost[1]}）`];
+// 書き間違えた構成と入口の名前（0/0 で合格にしない）
+export const PARTS = Object.freeze(["A", "A2", "ctl", "cov", "names", "worker"]);
+export const unknownNames = (only, pick) => [...only.filter((k) => ![...PARTS, "plan"].includes(k)), ...(pick || []).filter((k) => !ENTRY_KEYS.includes(k))];
 
 /* ============================ 組み立て ============================ */
 // 出口の素通し（対照・手元の構成）。印付きの値を作らず、文字をそのままつなぐ
@@ -421,7 +677,7 @@ export const PASS_IN = `(() => {
   const R = (globalThis.RPDX ??= {});
   const ok = () => ({ ok: true, errors: [] });
   R.inputs = { matchCfg: ok, bundle: ok, scenario: ok, live: ok, shootout: ok, pkEntry: ok, name: ok,
-    LIMITS: Object.freeze({ name: 1e9, free: 1e9, minute: 1e9 }) };
+    LIMITS: Object.freeze({ name: 1e9, free: 1e9, minute: 1e9, phases: 1e9 }) };
 })();`;
 
 export const variant = ({ inputs = true, outputs = true, csp = true, tt = false, override = {} } = {}) => {
@@ -1384,7 +1640,7 @@ export const pool = async (tasks, jobs) => {
 
 const main = async () => {
   const T0 = Date.now();
-  const only = (process.env.SEC_PROBE_ONLY || "A,A2,ctl,cov,names,worker").split(",");
+  const only = process.env.SEC_PROBE_ONLY ? process.env.SEC_PROBE_ONLY.split(",") : [...PARTS];
   const want = (k) => only.includes(k) || (k === "A2" && only.includes("cov"));
   const jobs = +(process.env.SEC_PROBE_JOBS || 2);
   const lines = [];
@@ -1398,7 +1654,7 @@ const main = async () => {
   // 構成ごとのページ数（入口や構成を絞らない回では EXPECT と同じでなければ不合格）
   const narrowed = !!(process.env.SEC_PROBE_ONLY || process.env.SEC_PROBE_ENTRIES);
   const count = {};
-  try {
+  checks: try {
     if (localOnlyUsed()) throw new Error("CI では手元向けの指定を使えない");
     detail = detailDir();
     // 組み立ての確かめ: dist の <meta> が組み立て結果と同じ・dist の中身から計算し直しても同じ
@@ -1410,8 +1666,18 @@ const main = async () => {
     const smp = buildSamples();
     const pick = process.env.SEC_PROBE_ENTRIES ? process.env.SEC_PROBE_ENTRIES.split(",") : null;
     const ents = entries(smp).filter((e) => !pick || pick.includes(e.key));
+    const tp = Date.now();
     const plans = Object.fromEntries(ents.map((e) => [e.key, planMarks(e)]));
-    const widest = ents.reduce((a, e) => (plans[e.key].fieldCount > plans[a.key].fieldCount ? e : a), ents[0]);
+    const planned = judgePlan(ents, plans, LISTS, { unknown: unknownNames(only, pick) });
+    report("印の計画", ...planLine(planned));
+    count.plan = 1;
+    // 訳と、指紋の元の並び（場所の形・種類・結果・数）は、手元の明細にだけ書く
+    if (detail) details.push({ cfg: "plan", ok: planned.ok, why: planned.why, ms: Date.now() - tp, calls: ents.reduce((a, e) => a + plans[e.key].calls, 0),
+      rows: ents.flatMap((e) => Object.entries(planned.tally[e.key]).flatMap(([dk, t]) => t.rows.map((r) => `${e.key}/${dk}\t${r}`))),
+      lists: planned.tally });
+    if (!ents.length) throw new Error("見る入口が無い");
+    if (!PARTS.some(want)) break checks;                // 計画だけの回（Chrome を起こさない）
+    const widest = widestOf(ents);
     const tmp = mkdtempSync(join(tmpdir(), "rpdx-sph-"));
     const files = { "/a.html": dist, "/a2.html": variant({ tt: true }), "/ctl.html": variant({ outputs: false }) };
     for (const [k, v] of Object.entries(files)) writeFileSync(join(tmp, k.slice(1)), v);
