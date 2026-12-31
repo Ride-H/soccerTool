@@ -24,13 +24,14 @@ for (const [name, a, b] of [["延長前半", 0, 40], ["延長後半", 40, 80], [
 
 // 3,000 組（種 0〜2,999）を回したとき、寄せる点の手前の幅を元のまま（9 秒までにしない）にすると落ちた 11 組。
 // 160 組だけでは、この戻し方が見えない（1 つも落ちない）ので、落ちた種を固定して毎回見る。
+// いまの形では 11 組とも毎回見る。戻した形では、1 組落ちるまで見る。
 const ANCHOR_SEEDS = [362, 966, 1038, 1141, 1188, 2093, 2133, 2732, 2773, 2884, 2946];
 test("#222 あとから足しても、60 秒より前は変わらない: 寄せる点の手前の幅で見える 11 組", () => {
   assert.deepEqual(failing(fresh, ANCHOR_SEEDS), []);
 });
 
 // 直した行を戻すと、必ず落ちる（この試験に、見る力があること）
-// 3 つ目の数 = 落ちなければならない組の数（無ければ全部）
+// 3 つ目の数 = 落ちなければならない組の数（無ければ全部）。落ちた組がその数に届いたら、そこで止める
 for (const [name, seeds, least] of [
   ["流れの点を、決まった時刻に打たない", [0, 1, 2]],
   ["延長の球の点に、離れる秒数を入れない", [47, 50, 52]],
@@ -40,7 +41,8 @@ for (const [name, seeds, least] of [
   test(`#222 戻すと落ちる: ${name}`, () => {
     const mk = () => fresh(MUT[name]);
     mk();                                   // 差し替える文が見つからなければ、ここで例外になる
-    const fell = failing(mk, seeds).length;
+    let fell = 0;
+    for (const n of seeds) { fell += failing(mk, [n]).length; if (least && fell >= least) break; }
     assert.ok(fell >= (least ?? seeds.length), `戻しても落ちない組がある（${seeds.length} 組のうち ${fell} 組が落ちた）`);
   });
 }

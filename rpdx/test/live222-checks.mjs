@@ -501,6 +501,16 @@ export const MARK = "作りの時刻の印と同じ名前の項目";
 export const mismatch = (fresh) => {
   const R = fresh(), { live: L, generic: G } = R, K = col();
   const cfg = cfgX(R), plain = G.template(), base = G.createMatch(cfg), T = base.time, [A] = base.teamOrder, pa = people(base, A);
+  // 入口の検査を先に見る（世界を作らないので早い）
+  // 入口の検査: 印は「無いか、4 つのピリオドの名前」・brk と時計の目印は「無いか true」。試合定義の中の出来事の p は見ない
+  const one = (c, ev, sub) => ({ cfg: c, clock: [], events: ev ? [{ type: "goal", team: A, no: pa.xi[8], min: "1'", ...ev }] : [],
+    subs: sub ? [{ team: A, out: pa.xi[0], in: pa.bench[0], ...sub }] : [], pk: [] });
+  const okIn = (o) => R.inputs.live(JSON.parse(JSON.stringify(o))).ok;
+  K.eq([okIn(one(cfg, { t: 1, p: "h5" })), okIn(one(cfg, { t: 1, p: "" })), okIn(one(cfg, { t: 1, p: 3 })), okIn(one(cfg, null, { t: 1, p: "x" })), okIn(one(cfg, null, { t: 1, brk: 1 })), okIn(one(cfg, null, { t: 1, brk: false }))],
+    [false, false, false, false, false, false], "入口で断る形");
+  K.eq([okIn(one(cfg, { t: 1, p: "h1" })), okIn(one(cfg, { t: 1 })), okIn(one(cfg, null, { t: 1, p: "h4", brk: true })), okIn({ ...one(cfg), clock: [{ wall: 1, t: 2, rate: 0, p: "h3", synced: true }] }),
+    okIn({ ...one({ ...cfg, events: [{ t: 5, type: "kickoff", team: A, p: "なんでも" }] }) })], [true, true, true, true, true], "入口で通す形");
+  K.eq(okIn({ ...one(cfg), clock: [{ wall: 1, t: 2, rate: 0, p: "h3", synced: "yes" }] }), false, "時計の目印が true でないものは断る");
   const world = (s, who) => {
     let m;
     try { m = L.matchOf(s); } catch (e) { K.bad.push(`${who}: 試合を作れない（${e.message}）`); return null; }
@@ -529,8 +539,6 @@ export const mismatch = (fresh) => {
   const dropped = load({ ...full, cfg: plain }, "延長の無い試合定義に、延長の印が残った記録");
   if (dropped) { const m = world(dropped, "延長の無い試合定義に、延長の印が残った記録"); if (m) K.ok(m.events.every((e) => e.t <= m.time.h2.end), "延長の無い試合では、終わりを越えた記録は後半の終わりへ"); }
   // 印の値の組み合わせ
-  const one = (c, ev, sub) => ({ cfg: c, clock: [], events: ev ? [{ type: "goal", team: A, no: pa.xi[8], min: "1'", ...ev }] : [],
-    subs: sub ? [{ team: A, out: pa.xi[0], in: pa.bench[0], ...sub }] : [], pk: [] });
   for (const [who, o, want] of [
     ["延長なしで p: h4", one(plain, { t: 1000, p: "h4" }), 1000],
     ["延長なしで p: h3・時刻は終わりのあと", one(plain, { t: T.h2.end + 300, p: "h3" }), T.h2.end],
@@ -573,13 +581,6 @@ export const mismatch = (fresh) => {
       if (c === cfg) K.eq(w.events, without.events, `${who}: 試合の出来事`);
     }
   }
-  // 入口の検査: 印は「無いか、4 つのピリオドの名前」・brk と時計の目印は「無いか true」。試合定義の中の出来事の p は見ない
-  const okIn = (o) => R.inputs.live(JSON.parse(JSON.stringify(o))).ok;
-  K.eq([okIn(one(cfg, { t: 1, p: "h5" })), okIn(one(cfg, { t: 1, p: "" })), okIn(one(cfg, { t: 1, p: 3 })), okIn(one(cfg, null, { t: 1, p: "x" })), okIn(one(cfg, null, { t: 1, brk: 1 })), okIn(one(cfg, null, { t: 1, brk: false }))],
-    [false, false, false, false, false, false], "入口で断る形");
-  K.eq([okIn(one(cfg, { t: 1, p: "h1" })), okIn(one(cfg, { t: 1 })), okIn(one(cfg, null, { t: 1, p: "h4", brk: true })), okIn({ ...one(cfg), clock: [{ wall: 1, t: 2, rate: 0, p: "h3", synced: true }] }),
-    okIn({ ...one({ ...cfg, events: [{ t: 5, type: "kickoff", team: A, p: "なんでも" }] }) })], [true, true, true, true, true], "入口で通す形");
-  K.eq(okIn({ ...one(cfg), clock: [{ wall: 1, t: 2, rate: 0, p: "h3", synced: "yes" }] }), false, "時計の目印が true でないものは断る");
   return K.bad;
 };
 
@@ -733,6 +734,8 @@ export const rosterKept = (fresh, ctx) => {
 // 延長を選ぶと並びが入れ替わる 2（終わりの 0.5 秒前と 3 秒あと。終わりちょうど・過ぎた記録は「終わりの 1 秒前」に置かれるので、前後が替わる）。
 // 並びが入れ替わる 2 つは、選んで・保存して・開き直したあととも比べる。
 // 位置のほかに、後半の終わりより前の流れの点が、延長を選ぶ前と 1 つずつ同じことも見る。
+// 見る順は、出来事なし → 終わりの記録の在る見本 → 残り（わざと壊した版が、早く落ちるように）。
+// 「出来事なし」が先頭なのは、終わりの記録の在る見本では落ちない壊し方が在るため。
 const endCases = (R) => {
   const cfg = R.generic.template(), base = R.generic.createMatch(cfg), END = base.time.h2.end, [A, B] = base.teamOrder, out = {};
   const ev = (kind, t, team) => ({ kind, t, team, no: people(base, team).xi[8] });
@@ -746,7 +749,8 @@ const endCases = (R) => {
 };
 export const selectKeepsPast = (fresh) => {
   const K = col(), R0 = fresh(), cases = [];
-  for (const [name, s] of Object.entries({ ...plainLiveCases(R0), ...endCases(R0) })) {
+  const P = plainLiveCases(R0), Q = endCases(R0);
+  for (const [name, s] of Object.entries({ "出来事なし": P["出来事なし"], ...Q, ...P })) {
     cases.push([name, s, false]);
     if (name.startsWith("並びが入れ替わる")) cases.push([`${name}（開き直したあと）`, s, true]);
   }
