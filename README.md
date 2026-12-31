@@ -58,7 +58,7 @@ node --test rpdx/test/*.test.mjs    # 全テスト（…品質ティア/滑ら�
 bash rpdx/tools/coverage.sh         # カバレッジ門（ロジック層 行99%/分岐90%/関数98% 未満で失敗）
 node rpdx/tools/trace.mjs           # 要件↔検証手段の対応（docs/REQUIREMENTS.md・漏れと腐りを検出）
 node rpdx/tools/replay-eval.mjs     # リプレイ評価（全試合を時間軸で走査・新規の破綻で失敗）
-node rpdx/tools/ui-probe.mjs        # 画面の実測（標的44px・重なり・文字11px・コントラストAA・横はみ出し）
+node rpdx/tools/ui-probe.mjs        # 画面の実測（標的44px・重なり・文字11px・コントラストAA・横はみ出し・スマホの並びの指の送り）
 node rpdx/test/visual/smoke.mjs     # 視覚回帰スモーク（#153・要Chrome — CIでも実行）
 ```
 

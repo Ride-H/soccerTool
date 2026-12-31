@@ -6,6 +6,7 @@
 //   2. 文字の大きさ     — 本文が 11px 未満だと高校生でもスタンドで読めない
 //   3. 文字と背景のコントラスト比 — WCAG AA（本文 4.5:1 / 大きい文字 3:1）
 //   4. 横スクロールの発生 — 幅の狭い端末で画面外へはみ出していないか
+//   5. 指の送り         — スマホの並びで、左の引き出しの名簿・交代の一覧の上から指で送れるか（#337）
 // 端末幅は既定でスマートフォン（390×844）。現地でスマホを持って使うのが中核の使い方のため。
 //
 // 【画面ごとに測る（2026-08-04 改訂）】
@@ -322,6 +323,80 @@ const judge = (name, data, extra = [], holdName = "選択の箱") => {
     unseen: (data.unseen || []).length, findings, known };
 };
 
+// ---- 左の引き出しを指で送る（#337） ----
+// 名簿と交代の一覧の上から指で送って、外の引き出しが動くか。値の指定が正しくても、台本や上に載った物が指を取れば動かないので、本物のブラウザーで送って見る。
+// 見るのはスマホの並びだけ。app.css のスマホの並びの条件と同じ字で決める（ずれると uicontract の試験が落ちる）
+const PHONE_CSS = "(max-width: 860px), (max-height: 460px) and (pointer: coarse)";
+// 150px 送って、100px 以上 = 動いた・1px 以内 = 動かない・間は不合格。room = 始めに要る、送る向きの残り。
+// path = 指の道の長さ（合図は、触れ始めの遊びの分だけ長く動くので、150px に 20px の余裕を足す）
+const SWIPE = { name: "左の引き出し（名簿・交代）を指で送る", px: 150, moved: 100, still: 1, room: 200, path: 170, sends: 9 };
+const SWIPE_PAGE = `(() => { const q = (s) => document.querySelector(s), D = q("#dockL"), P = q("#plist"), S = q("#subList"), max = () => D.scrollHeight - D.clientHeight;
+  globalThis.probeSwipe = {
+    dock() { const r = D.getBoundingClientRect(); return D.classList.contains("shown") && r.left >= 0 && r.right <= innerWidth; },
+    // 送る前の形を作る。rows = 交代の一覧に入れる仮の行の数（ページごと捨てるので、戻さない）
+    put(box, up, rows) {
+      if (rows) S.replaceChildren(...Array.from({ length: rows }, (_, i) => Object.assign(document.createElement("div"), { className: "srow", textContent: "行 " + (i + 1) })));
+      S.scrollTop = 0; P.scrollTop = 0;
+      if (box !== "#subList") D.scrollTop = 400; else if (up) D.scrollTop += S.getBoundingClientRect().top - 90; else D.scrollTop = max() - ${SWIPE.room};
+      return 1; },
+    see(box, up, inner) {
+      const e = box ? q(box) : D, r = e.getBoundingClientRect(), x = Math.round(box ? r.left + r.width / 2 : r.left + 6), bad = [];
+      const y = Math.round(box !== "#subList" ? (up ? 100 : 250) : up ? r.top + 10 : Math.min(Math.max(r.top + 10, ${SWIPE.path} + 5), r.bottom - 10));
+      const t = document.elementFromPoint(x, y), end = up ? y + ${SWIPE.path} : y - ${SWIPE.path}, room = Math.round(up ? D.scrollTop : max() - D.scrollTop), left = Math.round(e.scrollHeight - e.clientHeight - e.scrollTop);
+      if (!t || (box ? !t.closest(box) : t !== D)) bad.push("狙った点 " + x + "," + y + " が当たっていない（前面は " + (t ? t.id || t.className || t.tagName : "画面の外") + "）");
+      if (Math.min(y, end) < 0 || Math.max(y, end) >= innerHeight) bad.push("指の道 " + y + " → " + end + " が窓（高さ " + innerHeight + "）を出る");
+      if (room < ${SWIPE.room}) bad.push("引き出しの残り " + room + "px");
+      if (inner && left < ${SWIPE.room}) bad.push("一覧の中の残り " + left + "px");
+      return { x, y, bad, dock: D.scrollTop, list: box ? e.scrollTop : 0 }; } };
+  return 1; })()`;
+// できなかったことは、訳が何でも、どの送りかを付けて指摘にする（とばして合格にしない）
+const swipeProbe = async (b, { url, width, height }) => {
+  const r = { name: SWIPE.name, swipe: true, lines: [], findings: [], known: [], sent: 0, chrome: "版が分からない" };
+  let at = "ページを開く", page = null;
+  const one = async (label, box, up, { rows = 0, inner = false } = {}) => {
+    at = label;
+    const args = `${JSON.stringify(box)}, ${up}`;
+    await page.evaluate(`probeSwipe.put(${args}, ${rows})`); await sleep(500);
+    const a = await page.evaluate(`probeSwipe.see(${args}, ${inner})`);
+    if (a.bad.length) { r.findings.push(`測れない: ${label}（${a.bad.join("・")}）`); return; }
+    await page.swipe({ x: a.x, y: a.y, dy: up ? SWIPE.px : -SWIPE.px }); r.sent++; await sleep(450);
+    const c = await page.evaluate(`probeSwipe.see(${args}, ${inner})`), way = up ? -1 : 1;
+    const dock = Math.round((c.dock - a.dock) * way), list = Math.round((c.list - a.list) * way);
+    r.lines.push(`${label}: 引き出し ${dock}px${box ? `・一覧の中 ${list}px` : ""}`);
+    if (inner ? list < SWIPE.moved || Math.abs(dock) > SWIPE.still : dock < SWIPE.moved)
+      r.findings.push(`指で送れない: ${label}（${SWIPE.px}px 送って、引き出し ${dock}px・一覧の中 ${list}px。${inner ? "一覧の中だけが動くはず" : "引き出しが動くはず"}）`);
+  };
+  const both = async (label, box, o) => { await one(`${label}から上へ`, box, true, o); await one(`${label}から下へ`, box, false, o); };
+  const dockIn = async () => { if (!(await page.evaluate("probeSwipe.dock()"))) throw new Error("引き出しが窓の中に無い"); };
+  try {
+    page = await b.newPage({ width, height, touch: true });
+    // 端末の保存は、ページを分けても共通。前の画面の残りを持ち込まない
+    await page.injectOnNewDocument(`globalThis.probeKept = (() => { try { localStorage.clear(); return localStorage.length; } catch (e) { return -1; } })();`);
+    await page.navigate(url);
+    let ready = false;
+    for (const t0 = Date.now(); !ready && Date.now() - t0 < 40000;) { await sleep(300); ready = await page.evaluate("!!(globalThis.RPDX && RPDX.app && RPDX.app.match)"); }
+    if (!ready) throw new Error("40 秒待っても、試合が出ない");
+    await sleep(1200);
+    if ((await page.evaluate("globalThis.probeKept")) !== 0) throw new Error("端末の保存を空にできない");
+    r.chrome = await page.evaluate(`(navigator.userAgent.match(/Chrome\\/[\\d.]+/) || ["版が分からない"])[0]`);
+    at = "引き出しを開く";
+    await page.evaluate(SWIPE_PAGE); await page.evaluate(`document.querySelector("#toggleL").click(), 1`); await sleep(700); await dockIn();
+    await both("左の余白（合図が効くかの対照）", "");
+    await both("名簿", "#plist");
+    await both("短い交代の一覧（2 行）", "#subList", { rows: 2 });
+    await one("長い交代の一覧（24 行）から下へ", "#subList", false, { rows: 24, inner: true });
+    at = "ライブを開く";
+    await page.evaluate(`document.querySelector("#btnLive").click(), 1`); await sleep(700);
+    if (!(await page.evaluate(`document.body.classList.contains("live-on")`))) throw new Error("ライブが開かない");
+    if (!(await page.evaluate("probeSwipe.dock()"))) { await page.evaluate(`document.querySelector("#toggleL").click(), 1`); await sleep(700); }
+    await dockIn();
+    await both("ライブ中の名簿", "#plist");
+  } catch (e) { r.findings.push(`指の送りが途中で止まった: ${at}（${e.message}）`); }
+  if (r.sent !== SWIPE.sends) r.findings.push(`送った回数が足りない: ${r.sent}/${SWIPE.sends} 回`);
+  if (page) await page.dispose();
+  return r;
+};
+
 // 実測を走らせて画面ごとの結果を返す（テストからも呼べるようにエクスポート）
 export const uiProbe = async ({ url = URL_, width = W, height = H, scene = "", touch = true } = {}) => {
   const b = await launch({ width, height });
@@ -356,20 +431,30 @@ export const uiProbe = async ({ url = URL_, width = W, height = H, scene = "", t
     // close は、片付けながら見た事（合わない所の一覧）を返してよい
     if (sc.close) { const left = await p.evaluate(sc.close); if ((left + "").startsWith("[")) one.findings.push(...JSON.parse(left).map((m) => `${sc.holdName}: ${m}`)); await sleep(200); }
   }
-  await p.dispose(); await b.close();
+  // 指の送りは、もとのページを捨ててから、別のページで見る。見ない回は、見ていないと残す
+  const narrow = await p.evaluate(`matchMedia(${JSON.stringify(PHONE_CSS)}).matches`);
+  await p.dispose();
+  if (scene && !SWIPE.name.includes(scene)) results.push({ name: SWIPE.name, notSeen: "指の送りは見ていない（ほかの画面を選んだ）" });
+  else if (!narrow) results.push({ name: SWIPE.name, notSeen: "広い幅の指の送りは見ていない" });
+  else results.push(await swipeProbe(b, { url, width, height }));
+  await b.close();
   return results;
 };
 
 // ---- CLI ----
 if (import.meta.url === `file://${process.argv[1]}`) {
   const results = await uiProbe({ url: URL_, width: W, height: H, scene: only });
-  console.log(`# 画面の実測（${W}×${H}・タッチ端末・${results.length} 画面）`);
+  const seen = results.filter((r) => !r.skipped && !r.notSeen);
+  console.log(`# 画面の実測（${W}×${H}・タッチ端末・${results.filter((r) => !r.notSeen).length} 画面）`);
   if (W <= H) console.log("編集の帯は見ていない（#274 で外す）");
   let total = 0;
   for (const r of results) {
     if (r.skipped) { console.log(`\n## ${r.name}\n  — この画面は出せませんでした（${r.skipped}）`); continue; }
+    if (r.notSeen) { console.log(`\n## ${r.name}\n  — ${r.notSeen}`); continue; }
     total += r.findings.length;
-    console.log(`\n## ${r.name}（標的 ${r.nTargets} 個 / 文字 ${r.nTexts} 箇所 / この画面に出ていない標的 ${r.hidden} 個）`);
+    console.log(r.swipe ? `\n## ${r.name}（${r.chrome}・スマホの並び・送った回数 ${r.sent}/${SWIPE.sends}）`
+      : `\n## ${r.name}（標的 ${r.nTargets} 個 / 文字 ${r.nTexts} 箇所 / この画面に出ていない標的 ${r.hidden} 個）`);
+    for (const l of r.lines || []) console.log(`  ・ ${l}`);
     for (const k of r.known || []) console.log(`  ・ ${k}`);
     if (!r.findings.length) { console.log("  ✓ 指摘なし（既知を除く）"); continue; }
     // 同じ種類が大量に出ると読めないので、種類ごとに数を出してから並べる
@@ -377,10 +462,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     for (const f of r.findings) { const k = f.split(":")[0]; (byKind[k] ||= []).push(f); }
     for (const [k, list] of Object.entries(byKind)) {
       console.log(`  ✖ ${k} ${list.length} 件`);
-      for (const f of list.slice(0, 6)) console.log(`      ${f}`);
-      if (list.length > 6) console.log(`      … 他 ${list.length - 6} 件`);
+      const cap = r.swipe ? list.length : 6;   // 指の送りは、どこで送れないかを全部出す
+      for (const f of list.slice(0, cap)) console.log(`      ${f}`);
+      if (list.length > cap) console.log(`      … 他 ${list.length - cap} 件`);
     }
   }
-  console.log(`\n実測: 指摘 ${total} 件（${results.filter((r) => !r.skipped && !r.findings.length).length}/${results.filter((r) => !r.skipped).length} 画面が基準内）`);
+  // 名前が合わない・大きさの条件でとばした・出せなかった、のどれでも、何も見ていない回は合格にしない
+  if (!seen.length) { total++; console.log("\n  ✖ 見た画面が 0（何も見ていない）"); }
+  console.log(`\n実測: 指摘 ${total} 件（${seen.filter((r) => !r.findings.length).length}/${seen.length} 画面が基準内）`);
   process.exit(total ? 1 : 0);
 }
