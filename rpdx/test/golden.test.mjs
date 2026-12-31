@@ -1,7 +1,7 @@
 // #35 ゴールデンマスター回帰 — 世界状態のダイジェストを固定し、意図しない挙動変化を検出する。
 //
 // 使い方:
-//   通常実行           → スナップショット(golden.snapshot.json)と比較。差分があれば FAIL。
+//   通常実行           → スナップショット(golden.snapshot.json)と比較。差分があれば FAIL。基準が無ければ FAIL（作らない）。
 //   意図的な挙動変更時 → UPDATE_GOLDEN=1 node --test rpdx/test/golden.test.mjs で更新し、
 //                        スナップショット差分を PR レビューで目視確認する（これが安全網の本体）。
 import { test } from "node:test";
@@ -67,11 +67,12 @@ test("#35 golden: 世界状態ダイジェストがスナップショットと�
       entries[`${m.meta.id}|${label}`] = digestOf(m, sc);
     }
   }
-  if (UPDATE || !fs.existsSync(SNAP)) {
+  if (UPDATE) {
     fs.writeFileSync(SNAP, JSON.stringify({ version: 1, entries }, null, 1) + "\n");
-    console.log(`golden: スナップショットを${UPDATE ? "更新" : "初期作成"}（${Object.keys(entries).length}件）`);
+    console.log(`golden: スナップショットを更新（${Object.keys(entries).length}件）`);
     return;
   }
+  assert.ok(fs.existsSync(SNAP), "golden.snapshot.json が無い（作るのは UPDATE_GOLDEN=1 のときだけ）");
   const snap = JSON.parse(fs.readFileSync(SNAP, "utf8"));
   for (const [key, d] of Object.entries(entries)) {
     const g = snap.entries[key];

@@ -26,7 +26,7 @@ const withGlobals = (patch, fn) => {
 test("init(): 環境をブラウザから収集する（何も無い node では保守側へ落ちる）", () => {
   const bare = withGlobals({ navigator: undefined, innerWidth: undefined, devicePixelRatio: undefined, matchMedia: undefined, location: undefined, localStorage: undefined },
     () => Q.init());
-  assert.ok(["cinematic", "lightweight"].includes(bare.tier), `ティア ${bare.tier}`);
+  assert.equal(bare.tier, "lightweight");
   assert.equal(bare.source, "auto");
   assert.ok(Array.isArray(bare.reasons));
 
@@ -43,7 +43,7 @@ test("init(): 環境をブラウザから収集する（何も無い node では
     localStorage: { getItem: () => null },
   }, () => Q.init());
   assert.equal(poor.tier, "lightweight", `貧弱な環境は軽量 ${JSON.stringify(poor.reasons)}`);
-  assert.ok(rich.tier === "cinematic" || rich.tier === "lightweight");
+  assert.equal(rich.tier, "cinematic", `高性能な環境は cinematic ${JSON.stringify(rich.reasons)}`);
 });
 
 test("init(): URL の ?tier= と localStorage の保存値がオーバーライドになる（URL が優先）", () => {
@@ -77,17 +77,18 @@ test("init(): URL の ?tier= と localStorage の保存値がオーバーライ�
     matchMedia: () => ({ matches: false }), location: { search: "" }, URLSearchParams,
     localStorage: { getItem() { throw new Error("拒否"); } },
   }, () => Q.init());
-  assert.ok(["cinematic", "lightweight"].includes(throwing.tier));
+  assert.equal(throwing.tier, "cinematic", "保存を読めないだけでは、段を下げない");
   // 収集そのものが壊れる環境でも保守既定へ落ちる
   const broken = withGlobals({ navigator: { get hardwareConcurrency() { throw new Error("壊れた"); } } }, () => Q.init());
-  assert.ok(["cinematic", "lightweight"].includes(broken.tier));
+  assert.equal(broken.tier, "lightweight", "環境を読めなければ、保守の側へ");
 });
 
 test("refineGpu(): 既知の非力な GPU では降格のみ・オーバーライド中は動かない", () => {
   Q.init({ cores: 16, width: 2560, height: 1440, dpr: 1, coarse: false, gpu: "", override: null });
   const before = Q.state().tier;
+  assert.equal(before, "cinematic", "降格を見る前は cinematic");
   const soft = Q.refineGpu("Google SwiftShader");
-  assert.ok(soft.tier === "lightweight" || before === "lightweight", "ソフトウェア描画は軽量へ");
+  assert.equal(soft.tier, "lightweight", "ソフトウェア描画は軽量へ");
   // 降格後に強い GPU 名を渡しても昇格しない（保守側のみ）
   const back = Q.refineGpu("NVIDIA GeForce RTX 4090");
   assert.equal(back.tier, "lightweight", "昇格はしない");
@@ -97,7 +98,7 @@ test("refineGpu(): 既知の非力な GPU では降格のみ・オーバーラ�
   assert.equal(Q.refineGpu("Google SwiftShader").tier, "cinematic");
   // 初期化前の refineGpu は無視
   Q.setOverride("auto");
-  assert.ok(["auto", "override"].includes(Q.state().source));
+  assert.equal(Q.state().source, "auto");
 });
 
 test("setOverride(): auto へ戻すと自動判定に従う・変更は購読者へ通知される", () => {
@@ -150,6 +151,8 @@ test("tick(): 初期化前は何もしない・重い/軽いフレームで段�
   assert.ok(fresh.state().level > 0);
   const heavyLevel = fresh.state().level;
   for (let i = 0; i < Q.GOV.WINDOW * 20; i++) fresh.tick(budget * 0.2, 100 + i * 0.05);
-  assert.ok(fresh.state().level <= heavyLevel, "軽くなれば戻る（ヒステリシス込み）");
+  assert.ok(fresh.state().level < heavyLevel, "軽くなれば戻る（ヒステリシス込み）");
+  // 段が 0 に戻ることは求めない（1 段目は、もともと何も変えない）
+  assert.deepEqual(fresh.state().flags, Q.flagsFor("cinematic"), "画質の中身が、始めと同じに戻る");
   assert.equal(typeof fresh.state().medianMs, "number");
 });

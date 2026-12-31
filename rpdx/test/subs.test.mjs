@@ -87,7 +87,8 @@ test("what-ifシナリオ: 何度でも再構成でき、同一シナリオは�
   // 実試合とは危険度が異なる時刻が存在
   const ixA = D.indexAt(MATCH, null, 4500, {}).JPN.total;
   const ixS = D.indexAt(MATCH, s1, 4500, {}).JPN.total;
-  assert.ok(Math.abs(ixA - ixS) > 1e-9 || true);
+  // #217 のあとに、「変更の前は差 0・あとは差がある」に替える
+  assert.ok(Math.abs(ixA - ixS) > 1e-9, "仮定の試合と実試合で、危険度が違う");
 });
 
 test("分⇄秒変換: AT表記込みで往復整合", () => {

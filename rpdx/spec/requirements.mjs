@@ -93,7 +93,6 @@ export const REQUIREMENTS = [
     text: "世界状態ダイジェストが golden と一致（意図しない挙動変化の検出）",
     source: "README#エンジン保証",
     checks: [{ kind: "test", file: "golden.test.mjs", name: "golden: 世界状態ダイジェストがスナップショットと一致" }],
-    limit: "比べる基準のファイルが無いと、その場で作って合格にする（#248）",
   },
 
   /* ---------------- 物理・保存則 ---------------- */
@@ -181,16 +180,16 @@ export const REQUIREMENTS = [
   },
   {
     id: "REC-02", area: "engine", status: "held",
-    text: "収録した試合の、再現した得点の直前に、危険度が CRITICAL へ到達する（較正）",
+    text: "収録した 4 試合の、再現した得点のすべてで、危険度（「20人」・「pace反映」で計算した値）が CRITICAL へ到達する（較正に使ったのは、ブラジル–日本だけ）。見る終わりは、ブラジル–日本とアルゼンチン–エジプトは球がゴールに着くまで、フランス–スペインと決勝は記録の時刻まで",
     source: "README#エンジン保証",
     checks: [
-      { kind: "test", file: "danger.test.mjs", name: "較正: 実試合の3失点はすべて直前にCRITICAL" },
-      { kind: "test", file: "insight.test.mjs", name: "全ゴール直前にCRITICAL到達" },
+      { kind: "test", file: "danger.test.mjs", name: "較正: 実試合の3失点は、球がゴールに着くまでに CRITICAL" },
+      { kind: "test", file: "insight.test.mjs", name: "全ゴールで、球が着くまでに CRITICAL 到達" },
       { kind: "test", file: "espfra.test.mjs", name: "両ゴール直前30秒に CRITICAL" },
       { kind: "test", file: "esparg.test.mjs", name: "106'ゴール直前30秒に CRITICAL" },
     ],
     limit: "見ているのは、記録のとおりに再現した 11 得点だけで、再現していないシュートの前に警報が出る、という意味ではない（#234）。"
-      + "ブラジル–日本の 3 得点（29 分ほか）は記録の時刻の 1 秒あとまで、アルゼンチン–エジプトの 5 得点は数秒あとまでの値も含めて見ている（#248）。GK を除く 20 人で計算した値",
+      + "「20人」は、GK を除いて計算した値。画面の数字と線は、ならした値なので、75 に届いて見えないことが在る",
   },
   {
     id: "REC-03", area: "engine", status: "held",
@@ -340,14 +339,19 @@ export const REQUIREMENTS = [
   },
   {
     id: "RO-02", area: "danger", status: "held",
-    text: "危険度 6 モジュールが [0,100] に収まり、単調性（距離・ゴール距離）を持つ",
+    text: "危険度 6 モジュールが [0,100] に収まり、単調性（距離・ゴール距離）を持つ。持続圧力は区切りを越えて持ち越さず、画面の値と蓄積は、決めた式の足し直しと一致する",
     source: "README#危険度",
     checks: [
       { kind: "test", file: "danger.test.mjs", name: "v2モジュール: 6モジュール" },
       { kind: "test", file: "danger.test.mjs", name: "距離-危険度: 守備者が近づくほど危険度が下がる" },
       { kind: "test", file: "danger.test.mjs", name: "脅威面 T(x,y): ゴール距離に単調" },
+      // #248 決めた式どおりに計算しているか
+      { kind: "test", file: "esparg.test.mjs", name: "持続圧力は、後半・延長前半・延長後半の始まりより前の時刻を 1 度も読まない" },
+      { kind: "test", file: "danger.test.mjs", name: "画面の値: その時刻・2.5 秒前・5 秒前の、3 つの平均と一致する" },
+      { kind: "test", file: "insight.test.mjs", name: "#14 蓄積: 保持の始まりから、8 秒おきの危険度を足し直した値と一致する" },
     ],
-    limit: "試験の中に、いつも合格する形の判定が在る（#248）",
+    limit: "区切りを越えないのは、1 つの時刻で計算した「持続圧力」だけ。画面の数字・棒・段は、その時刻・2.5 秒前・5 秒前の値の平均なので、後半・延長の始まりから 5 秒の間は、前のピリオドの終わりの値が混ざる。"
+      + "「侵攻速度」は、1 つの時刻の計算でも、始まりから 2.8 秒の間は、前のピリオドの球と比べる（#300）",
   },
   {
     id: "RO-03", area: "ux", status: "open", issue: [217, 255, 269, 274, 309],
@@ -430,8 +434,8 @@ export const REQUIREMENTS = [
     checks: [
       { kind: "test", file: "quality2.test.mjs", name: "init(): 環境をブラウザから収集する" },
       { kind: "test", file: "quality2.test.mjs", name: "tick(): 初期化前は何もしない・重い/軽いフレームで段階が上下する" },
+      { kind: "test", file: "quality.test.mjs", name: "#152 ガバナ実効: tick が flags を書き換え" },
     ],
-    limit: "試験の中に、いつも合格する形の判定が在る（#248）",
   },
 
   /* ---------------- 配布・運用 ---------------- */

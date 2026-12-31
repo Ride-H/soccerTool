@@ -126,6 +126,19 @@ test("esparg: 106'ゴール直前30秒に CRITICAL（危険度較正・警報の
   assert.ok(peak >= 75, `106' 直前ピーク ${peak.toFixed(1)}`);
 });
 
+// 球の速さ（侵攻速度）は、いまも 2.8 秒前の球を区切りの向こうから読むので、ここでは見ない（#300）
+test("esparg: 持続圧力は、後半・延長前半・延長後半の始まりより前の時刻を 1 度も読まない（#141）", () => {
+  const sc = E.actualScenario(M), real = E.stateAt;
+  for (const h of ["h2", "h3", "h4"]) for (const d of [0, 2, 10, 27]) {   // 0 = 始まりちょうど。27 = 8 点（28 秒分）が、またぐ所の後ろの端の近く
+    const s = M.time[h].start, read = [];
+    D.clearCaches();                               // 控えが在ると、読まずに終わる
+    E.stateAt = (m, w, t) => { read.push(t); return real(m, w, t); };
+    try { D.indexAt(M, sc, s + d, {}); } finally { E.stateAt = real; }
+    assert.ok(read.includes(s), `${h}+${d}: 始まりの点まで読んでいる`);   // 何も読まずに合格しない
+    assert.deepEqual(read.filter((t) => t < s), [], `${h}+${d}: 始まりより前を読んだ`);
+  }
+});
+
 test("esparg: PSYモメンタム — 決勝点後はスペイン優位", () => {
   const sc = E.actualScenario(M);
   const g = M.events.find(e => e.type === "goal");
