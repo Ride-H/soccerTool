@@ -15,7 +15,7 @@
   <div class="logo">RPD<span class="x">–X</span> <span class="ver" id="appVer"></span></div>
   <div class="sub">D²-FIELD v2 · 距離 × 人数 × 時間</div>
   <div class="bar"><div class="fill" id="loadFill"></div></div>
-  <div class="sub" id="loadMsg">実試合データ照合済 — 危険度曲線を事前計算中…</div>
+  <div class="sub" id="loadMsg">危険度曲線を事前計算中…</div>
 </div>
 
 <!-- スコアボード -->
@@ -24,10 +24,10 @@
   <div class="mid">
     <div class="score num"><span id="scoreA">0</span><span class="sep">–</span><span id="scoreB">0</span></div>
     <div class="clock"><span class="t num" id="clock">00:00</span><span class="half" id="halfLbl">前半</span><span class="chip sim" id="simChip" style="display:none">SIM</span></div>
-    <div class="possbar" title="累積ボール支配率（ポゼッション・チェーン）">
+    <div class="possbar" title="モデルが作ったパス回しから数えた支配率（試合の始めから、いままで）。試合の記録の値ではありません">
       <div class="fillA" id="possA" style="width:50%"></div>
     </div>
-    <div class="possnum"><span class="num" id="possAv">50</span><span class="posslbl">POSSESSION</span><span class="num" id="possBv">50</span></div>
+    <div class="possnum" title="モデルが作ったパス回しから数えた支配率（試合の始めから、いままで）。試合の記録の値ではありません"><span class="num" id="possAv">50</span><span class="posslbl" data-i18n="モデルの支配率">モデルの支配率</span><span class="num" id="possBv">50</span></div>
   </div>
   <div class="team jpn"><span id="nameB">JPN</span><canvas class="flag" id="flagB" width="52" height="36"></canvas></div>
 </div>
@@ -161,7 +161,7 @@
       <button class="btn on" id="gk20">20人 — チャンス創出</button>
       <button class="btn" id="gk22">22人 — 得点期待</button>
     </div>
-    <div class="gk-toggle" style="margin-top:8px" title="空間支配核: 既定は速度属性（モデル推定）で半径が変わる。幾何のみ=全員一律7.0m（推定属性への依存を排除）">
+    <div class="gk-toggle" style="margin-top:8px" title="空間支配核: 既定は、能力値の「速度」（モデル推定）で半径が変わる。幾何のみ = 半径だけを全員 7.0m にする（ほかの計算には能力値を使う）">
       <button class="btn on" id="corePace">支配核 — pace反映</button>
       <button class="btn" id="coreGeom">幾何のみ（等能力）</button>
     </div>
@@ -353,7 +353,7 @@
 <!-- モーダル: 試合情報 -->
 <div class="modal-back" id="modalInfo">
   <div class="modal panel" role="dialog" aria-label="試合情報（match info）">
-    <div class="mhead">試合情報 — 検証済み実データ<button class="close" data-close="modalInfo" aria-label="閉じる（close）">✕</button></div>
+    <div class="mhead">試合情報 — 記録とモデル推定<button class="close" data-close="modalInfo" aria-label="閉じる（close）">✕</button></div>
     <div class="mbody" id="infoBody"></div>
   </div>
 </div>

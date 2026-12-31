@@ -200,7 +200,7 @@ Date.now = () => wall;   // 保存に付く時刻も、同じ偽の時計で読�
 export const tick = (ms) => (wall += ms);   // 読み込んだ側から偽の時計を進める（値を返す）
 export const LIVE_LS = "rpdx.live.autosave.v1", SCEN_LS = "rpdx.scenario.v1";
 export const PROBE = `
-  globalThis.probe = { liveState, pkState, holds, curveStore, liveRebuild, liveTick, liveSave, refreshScenario, selectPlayer, updateInspector, setEditMode, nudgeSel, undoEdit, pkFieldOf,
+  globalThis.probe = { liveState, pkState, holds, curveStore, liveRebuild, liveTick, liveSave, refreshScenario, selectPlayer, updateInspector, setEditMode, nudgeSel, undoEdit, pkFieldOf, setMatch,
     get pkTeam() { return pkTeam; }, get pkRefresh() { return pkRefresh; },
     get rosterEdit() { return rosterEdit; }, set rosterEdit(v) { rosterEdit = v; }, set lastInspect(v) { lastInspect = v; } };
 })();`;

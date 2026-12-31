@@ -135,7 +135,7 @@ button, select, input, textarea { font-family: inherit; color: inherit; }
   display: flex; justify-content: space-between; align-items: baseline; width: 100%; margin-top: 3px;
 }
 #scoreboard .possnum .num { font-family: var(--mono); font-size: 9.5px; color: var(--muted); }
-#scoreboard .possnum .posslbl { font-family: var(--mono); font-size: 7.5px; letter-spacing: .24em; color: var(--faint); }
+#scoreboard .possnum .posslbl { font-family: var(--mono); font-size: 11px; letter-spacing: 0; color: var(--muted); }
 #statusband {
   position: fixed; top: 110px; left: 50%; transform: translateX(-50%);
   width: max-content; max-width: 92vw;
