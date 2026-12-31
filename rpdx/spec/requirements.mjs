@@ -906,6 +906,20 @@ export const REQUIREMENTS = [
       + "別人を合算したときに気づけないので採らない。並びはチーム名→選手名（§6: 順位付けをしない）",
   },
   {
+    id: "UX-19", area: "ux", status: "held", issue: 292,
+    text: "得点のスローの途中で時刻を動かすと、動かした先から、元の速さと視点で続く。編集を始めると、見えていたコマのまま俯瞰で開く",
+    source: "issue#292",
+    checks: [
+      { kind: "test", file: "uiseek.test.mjs", name: "#292 スローの途中で時刻を動かすと、元の速さと元の視点に戻り、札が消える（前・次・時間軸・矢印・イベントの行）" },
+      { kind: "test", file: "uiseek.test.mjs", name: "#292 スローの途中で時刻を動かすと、前へも後ろへも押した所へ行き、そこから元の速さで進む" },
+      { kind: "test", file: "uiseek.test.mjs", name: "#292 スローを止めたすぐあとに時刻を動かすと、止まったまま、押した所に居る" },
+      { kind: "test", file: "uiseek.test.mjs", name: "#292 スローの間に何も押さなければ、元の時刻・速さ・視点に戻って進む" },
+      { kind: "test", file: "uiseek.test.mjs", name: "#292 スローの途中で停止しても、試合を替えても、札・速さ・視点が残らない" },
+      { kind: "test", file: "uiseek.test.mjs", name: "#292 スローの途中で編集を始めると、見えていたコマを俯瞰で開き、次のコマでも時刻と視点が動かない" },
+      { kind: "test", file: "uiseek.test.mjs", name: "#292 時刻を書く所は、決めた所だけ（利用者が動かす操作は seek を通す）" },
+    ],
+  },
+  {
     id: "POL-01", area: "docs", status: "held", issue: 187,
     text: "PK コース記録は事実（記録）層として扱い、確率・次の 1 本・順位付けを表示しない",
     source: "issue#187",

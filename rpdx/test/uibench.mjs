@@ -228,7 +228,7 @@ export const boot = (src, { search = "?play=0", store = new Map(), phone = false
   const localStorage = { getItem: (k) => { if (b.fail === "all") throw new Error("読めない"); return store.get(k) ?? null; }, setItem: (k, v) => { if (b.fail) throw new Error("書けない"); store.set(k, v); }, removeItem: (k) => { store.delete(k); } };
   class FileReader { readAsText(f) { const end = () => { this.result = f.text; this.onload(); }; b.reads ? b.reads.push(end) : end(); } }   // b.reads = [] を置くと、読み終わりを待たせる
   const env = { globalThis: { RPDX: R }, document, localStorage, FileReader, location: { search, protocol: "file:" }, performance: { now: () => wall }, CSS: { escape: String }, console: { ...console, warn() {} },
-    window: Object.assign(win, { devicePixelRatio: 1, innerWidth: phone ? 390 : 1280, matchMedia: () => ({ matches: false }), addEventListener() {} }), MutationObserver: class { observe() {} },
+    window: Object.assign(win, { devicePixelRatio: 1, innerWidth: phone ? 390 : 1280, matchMedia: () => ({ matches: false }), addEventListener: (k, f) => { if (k === "keydown") b.key = (code) => f({ code, key: "", target: dom.body, preventDefault() {} }); } }), MutationObserver: class { observe() {} },
     getComputedStyle: (el) => ({ ...dom.styleOf(el), getPropertyValue: (k) => (el === dom.root && k === "--land" ? b.land : "") }), ResizeObserver: class { constructor(f) { this.f = f; } observe(el) { b.watch.push({ el, ring: () => this.f([], this) }); } },
     setTimeout: (f) => timers.push(f), clearTimeout: () => {}, requestAnimationFrame: (f) => { b.next = f; } };
   const at = src.lastIndexOf("})();");

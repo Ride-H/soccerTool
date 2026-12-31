@@ -1681,9 +1681,9 @@ self.onmessage = (e) => {
       const r = cv.getBoundingClientRect();
       return clamp((e.clientX - r.left) / r.width, 0, 1) * E.playedRange(App.match).t1;
     };
-    cv.addEventListener("pointerdown", (e) => { scrubbing = true; cv.setPointerCapture(e.pointerId); App.t = toT(e); });
+    cv.addEventListener("pointerdown", (e) => { scrubbing = true; cv.setPointerCapture(e.pointerId); seek(toT(e)); });
     cv.addEventListener("pointermove", (e) => {
-      if (scrubbing) App.t = toT(e);
+      if (scrubbing) seek(toT(e));
       const tip = $("#tlTip");
       const t = toT(e);
       const cur = activeCurve() || actualCurve();
@@ -1723,16 +1723,18 @@ self.onmessage = (e) => {
     App.playing = p;
     $("#btnPlay").textContent = p ? "❚❚ " + t("停止") : "▶ " + t("再生");
   };
+  // 利用者が時刻を動かす操作は、全部ここを通る。先にスローを終えるので、選んだ時刻から、元の速さと視点で続く（#292）
+  const seek = (t) => { endGoalReplay(); App.t = clamp(t, 0, E.playedRange(App.match).t1); };
   $("#btnPlay").onclick = () => setPlaying(!App.playing);
   const evTimes = () => E.eventsOf(App.match, activeScenario())
     .filter(e => ["goal", "penalty", "yellow", "red", "save", "kickoff", "halftime"].includes(e.type)).map(e => e.t);
   $("#btnPrevEv").onclick = () => {
     const ts = evTimes().filter(t => t < App.t - 2);
-    App.t = ts.length ? Math.max(...ts) : 0;
+    seek(ts.length ? Math.max(...ts) : 0);
   };
   $("#btnNextEv").onclick = () => {
     const ts = evTimes().filter(t => t > App.t + 2);
-    App.t = ts.length ? Math.min(...ts) : E.playedRange(App.match).t1;
+    seek(ts.length ? Math.min(...ts) : E.playedRange(App.match).t1);
   };
 
   /* ------------------------------ トースト ------------------------------ */
@@ -1944,7 +1946,7 @@ self.onmessage = (e) => {
         : markup`本試合は<b>モデル生成（未較正・実測非依存）</b>。すべての数値は選手情報のみから決定論生成した汎用推定で、<b>公式記録の出典はありません</b>。自チームの構成に合わせて能力値・名前・背番号・配置を編集し、JSON で往復共有できます。`}${m.meta.note ? " " + m.meta.note : ""}</div>
       <div style="color:var(--faint);font-size:11px;margin-top:8px;font-family:var(--mono)">RPD-X v${R.VERSION || "?"}</div>`, "info");
     $("#infoBody").querySelectorAll("[data-jump]").forEach(d => d.onclick = () => {
-      App.t = +d.dataset.jump - 8;
+      seek(+d.dataset.jump - 8);
       $("#modalInfo").classList.remove("open");
     });
     // #117: 守備構造 v1 — オンデマンド計算（シナリオ追従・重い走査はクリック時のみ）
@@ -3468,6 +3470,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     if (on && liveState.session) { liveRefuse("ライブ中は編集できません。ライブの帯の「✕ 終了」で閉じると使えます"); return false; }
     if (on) {
       setPlaying(false);
+      seek(App.t);   // 見えているコマの時刻のまま、スローだけを終える（残すと、次のコマで視点と時刻が戻る・#292）
       App.editFrame = frame || E.editFrameAt(App.match, activeScenario(), App.t);
       App.editSel = null;
       renderer.editMode = true;
@@ -3765,8 +3768,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       }
     }
     if (e.code === "Space") { e.preventDefault(); setPlaying(!App.playing); }
-    else if (e.code === "ArrowRight") App.t = Math.min(App.t + 15, E.playedRange(App.match).t1);
-    else if (e.code === "ArrowLeft") App.t = Math.max(App.t - 15, 0);
+    else if (e.code === "ArrowRight") seek(App.t + 15);
+    else if (e.code === "ArrowLeft") seek(App.t - 15);
     else if (e.code === "KeyH") cycleFieldMode();
     else if (e.code === "KeyZ") $("#togZones").click();
     else if (e.code === "KeyT") $("#togTrail").click();
