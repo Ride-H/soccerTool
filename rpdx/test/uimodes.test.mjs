@@ -15,7 +15,7 @@ const STAY = "⚠ 試合は替えていません。ライブの記録を、端�
 const WARN = "⚠ 端末に保存できていません。閉じると、保存できていない記録は消えます";
 const ENDED = "ライブを終了しました", KEPT = "。記録は端末に残っています。「🔴 ライブ」→「続きから」で戻れます", HELD = "。保存されていたデータは、端末に残っています。ライブを開くと選べます", MISSED = "（いま入れた記録は、残っていません）";
 const LOST = "（端末に保存できなかった記録は、残っていません）", RESUME = "（記録は「続きから」で戻せます）";
-const NO_EDIT = "ライブ中は編集できません。「✕ 終了」で閉じると使えます";
+const NO_EDIT = "ライブ中は編集できません。ライブの帯の「✕ 終了」で閉じると使えます";
 const names = (m) => m.teamOrder.map((k) => m.teams[k].name).join(" × ");
 // 分析の途中: 25 分・仮定 2 つ（1 つ目は、布陣を変えた物。どちらを選ぶかは pick）・名簿の札と目線と画角は、始めと違う値
 const studied = (b, pick = "甲") => {
@@ -692,6 +692,189 @@ Object.assign(CHECKS, {
   },
 });
 
+// 横向きのスマホで、交代・時計合わせ・アディショナルタイムの欄を、開いた直後に見える所へ出す（#333）。並びは uibench.mjs の lay
+const LANDS = [[667, 375], [844, 390], [874, 402], [932, 430], [956, 440], [844, 330], [667, 320]], TIED = "同点で、試合の終わりに届きました";
+const AT = "アディショナルタイムを", OPEN = { 交代: (b) => b.all("#liveEvents button").at(-1), 時計合わせ: (b) => b.$("#liveSync"), AT: (b) => b.$("#liveAt") };
+// 欄の中を、見出しごとの段に分ける。end = 終わりのボタン（やめる・閉じる）
+const segs = (b) => { const list = []; let end = null; for (const x of b.$("#liveSubPick").children) if (x.classList.contains("hint")) list.push({ head: x, nums: [] }); else if (x.tag === "button") end = x; else list.at(-1).nums.push(...x.children.filter((k) => k.tag === "button")); return { list, end }; };
+const inBar = (b, label) => b.all("#liveBar button").find((x) => x.seen && (x.getAttribute("aria-label") ?? x.textContent) === label) ?? b.all("#liveBar button").find((x) => x.seen && x.textContent === label);
+const rest = (b) => { tick(400); return b; };   // 前の押しの待ちを終わらせる
+const hit = (b, el) => { rest(b); el.reach(); b.tap(el); return b; };   // 見える所まで指で送って、押す
+const open = (b, how) => hit(b, OPEN[how](b));
+const bar = (b, n) => { b.$("#liveLog").textContent = "あ".repeat([0, 20, 40, 70, 120][n]); b.$("#liveBar").scrollTop = 0; };   // 知らせを n 行にして、帯を上の端へ
+const topOf = (el) => el.getBoundingClientRect().top;
+// 記録した直後の知らせの、始めの 1 行（18px）が、帯の中に見えている
+const lined = (K, b, what) => { const el = b.$("#liveLog"), r = el.getBoundingClientRect(), f = topOf(b.$("#liveBar")); K.ok(r.height >= 18 && r.top >= f && [2, 9, 16].every((y) => b.dom.fromPoint(r.left + r.width / 2, r.top + y) === el), `${what}: 知らせの始めの行が見えない（上の端 ${r.top}・高さ ${r.height}）`); };
+// 控え 7 人（ひな形）か 15 人の試合で、20 分に止めたライブ
+const paused = (src, spare = 7, min = 20) => {
+  const c = G.template(); for (const s of ["home", "away"]) for (let no = 19; no < 12 + spare; no++) c[s].squad.push({ ...c[s].squad.at(-1), no, ja: `控え${no}` });
+  const b = spare === 7 ? boot(src) : custom(boot(src), c); b.press("#btnLive"); b.press("#liveStart"); b.to(min * 60); pickTeam(b, 0); b.press("#liveStart"); b.toasts(); return b;
+};
+// 後半の終わりの 4 分前（93 分・同点）で止めたライブ
+const late = (src) => { const b = boot(src); b.press("#btnLive"); b.press("#liveStart"); const T = b.App.match.time; b.to(T.h1.end + 1); b.press("#liveHalf"); b.to(93 * 60); pickTeam(b, 0); b.press("#liveStart"); return b.turn(844, 390); };
+// いま見せる段の、見出し・番号・終わりのボタンが、送らずに見えて押せる
+const reachable = (K, b, label, count, what, end = true) => { const { list, end: last } = segs(b), g = list.at(-1), v = g ? b.sees([g.head, ...g.nums, last]) : []; K.eq([g?.head.textContent.startsWith(label), g?.nums.length, `${label} ${v.slice(1, -1).filter(Boolean).length}`, v[0], v.at(-1)], [true, count, `${label} ${count}`, true, end], what); };
+// 効かない = 帯の中の、見えているボタンのどれを押しても、何も替わらない
+const snap = (b) => JSON.stringify([b.p.liveState.session, b.p.liveState.team, b.p.liveState.endChoice, b.saved(), b.p.pkState, b.$("#liveSubPick").outer, b.shown("#liveSubPick"), b.shown("#liveEnd"), b.shown("#liveBar"), b.log()]);
+const dead = (K, b, what) => { const was = snap(b); for (const x of b.all("#liveBar button").filter((k) => k.seen && !k.disabled)) { x.click({ detail: 1 }); if (snap(b) !== was) { K.ok(false, `${what}: 「${x.textContent}」が効いた`); return; } } };
+const works = (K, b, what) => { const i = b.p.liveState.team === b.App.match.teamOrder[0] ? 1 : 0; b.$("#liveTeams").children[i].click({ detail: 1 }); K.eq(b.p.liveState.team, b.App.match.teamOrder[i], `${what}: 効く`); };
+// 押したあと 0・399 では効かず、400 で効く
+const held = (K, b, what) => { dead(K, b, `${what}・0`); tick(399); dead(K, b, `${what}・399`); tick(1); works(K, b, `${what}・400`); };
+Object.assign(CHECKS, {
+  // 37 開いた直後と、退く選手を選んだ直後: 大きさ 7 つ × 控え 7・15 × 保存できる・できない × 知らせの行の数
+  reach(src) {
+    const K = col();
+    for (const spare of [7, 15]) {
+      const b = paused(src, spare);
+      for (const [W, H] of LANDS) for (const fail of ["", "set"]) for (const n of H === 320 ? [1, 2, 3, 4] : [1, 4]) {
+        b.turn(W, H); b.fail = fail; b.p.liveSave();
+        const what = `${W}×${H}・控え ${spare}・${fail ? "保存できていない" : "保存できる"}・知らせ ${n} 行`;
+        for (const [how, label, count] of [["時計合わせ", "中継の経過時間", 7], ["AT", "アディショナル", 4], ["交代", "退く選手", 11]]) {
+          bar(b, n); open(b, how); reachable(K, b, label, count, `${what}・${how}`); K.eq(b.sees([b.$("#liveLog")]), [true], `${what}・${how}: 知らせが見える`);
+          if (how === "交代") {
+            hit(b, segs(b).list[0].nums[1]);
+            const cut = H === 320 && spare === 15 && !!fail && n > 2;   // 「やめる」まで入らないのは、ここだけ
+            reachable(K, b, "入る選手", spare, `${what}・2 段目`, !cut); if (cut) { b.$("#liveBar").scrollTop = 9999; K.eq(b.sees([segs(b).end]), [true], `${what}: 「やめる」は送れば押せる`); }
+          }
+          hit(b, segs(b).end); K.eq(b.shown("#liveSubPick"), false, `${what}・${how}: 閉じる`);
+        }
+      }
+    }
+    return K.bad;
+  },
+  // 38 続けて押すボタンは、知らせや頭の段の数が替わっても、指の下から動かない
+  steady(src) {
+    const K = col(), min = (b) => Math.round(b.now() / 60);
+    const go = (b, label, value, times, what) => { rest(b); for (let i = 1; i <= times; i++) { const el = inBar(b, label), y = topOf(el), v = value(b); b.tap(el); lined(K, b, `${what}・${i} 回目`); const d1 = topOf(inBar(b, label)) - y; b.p.liveTick(); const d2 = topOf(inBar(b, label)) - y; K.eq([value(b) - v, Math.abs(d1) <= 1, Math.abs(d2) <= 1], [1, true, true], `${what}・${i} 回目（${d1}・${d2}）`); } };
+    const b = paused(src), start = b.p.liveState.session;
+    for (const [W, H] of LANDS) for (const fail of ["", "set"]) {
+      const what = `${W}×${H}・${fail ? "途中で保存できなくなる" : "保存できる"}`; b.turn(W, H);
+      for (const [how, label, value] of [["時計合わせ", "+1分", min], ["AT", `前半の${AT}増やす`, (x) => x.p.liveState.session.cfg.added1 ?? 2]]) {
+        // どの組も、20 分に止めた・アディショナルタイム 2 分の記録から始める
+        b.fail = ""; b.p.liveState.session = start; b.p.liveRebuild(); b.p.liveSave(); pickTeam(rest(b), 0); bar(b, 4); open(b, how); b.fail = fail; go(b, label, value, 5, `${what}・${how}`); hit(b, segs(b).end);
+      }
+    }
+    b.fail = ""; b.p.liveSave(); b.turn(667, 375); bar(b, 4); open(b, "時計合わせ"); rest(b); { const y = topOf(inBar(b, "45分")); b.tap(inBar(b, "45分")); const d = topOf(inBar(b, "45分")) - y; K.eq([min(b), Math.abs(d) <= 1], [45, true], `「45分」（${d}）`); hit(b, segs(b).end); }
+    for (const [W, H] of [[844, 390], [956, 440]]) { const c = boot(src); c.press("#btnLive"); c.turn(W, H); open(c, "時計合わせ"); go(c, "+1分", min, 1, `${W}×${H}・開始の前`); K.eq(c.shown("#liveSetup"), false, "名前の欄が消える"); }
+    return K.bad;
+  },
+  // 39 欄を開いたまま、時計が前半の終わりに届く
+  half(src) {
+    const K = col(), T = (b) => b.App.match.time.h1.end;
+    const run = (W, H, label, before) => { const b = boot(src); b.press("#btnLive"); b.press("#liveStart"); b.to(T(b) - before); b.turn(W, H); bar(b, 1); open(b, "時計合わせ"); rest(b); const y = topOf(inBar(b, label)); b.tap(inBar(b, label)); b.wait(0.016); K.eq([b.shown("#liveHalf"), b.log().startsWith("前半終了")], [true, true], `${W}×${H}・${label}: 区切りで止まる: ${b.log()}`); return [b, topOf(inBar(b, label)) - y]; };
+    for (const [W, H] of [[844, 390], [667, 375]]) for (const [label, before] of [["+1分", 30], ["+5分", 240]]) { const [, d] = run(W, H, label, before); K.ok(Math.abs(d) <= 1, `${W}×${H}・${label}: ボタンが ${d} 動く`); }
+    // 帯に送る余りが無い高さ: 打ち消せないので、待つ
+    const [b, d] = run(844, 900, "+1分", 30); K.ok(Math.abs(d) > 1, `打ち消せない形になっている（${d}）`); held(K, b, "区切りで動いたあと");
+    return K.bad;
+  },
+  // 40 欄を開いたまま、同点で試合の終わりに届く・戻る・閉じる
+  tie(src) {
+    const K = col();
+    for (const [W, H] of [[844, 390], [667, 375]]) for (const [how, on, off] of [["時計合わせ", "+5分", "−5分"], ["AT", `後半の${AT}減らす`, `後半の${AT}増やす`]]) {
+      const b = late(src).turn(W, H), what = `${W}×${H}・${how}`;
+      if (how === "AT") { b.press("#liveStart"); b.to(b.App.match.time.h2.end - 30); b.press("#liveStart"); }
+      open(b, how); rest(b);
+      const push = (label, want, when) => { const y = topOf(inBar(b, label)), was = b.saved(); b.tap(inBar(b, label)); const d = [topOf(inBar(b, label)) - y]; b.p.liveTick(); d.push(topOf(inBar(b, label)) - y); K.eq([b.saved() !== was, d.every((x) => Math.abs(x) <= 1), b.shown("#liveEnd"), b.log() === TIED], [true, true, want, want], `${what}・${when}（${d}）${b.log()}`); };
+      push(on, true, "案内が出る"); push(off, false, "案内が消える"); push(on, true, "もう 1 度出る");   // 間を空けずに押す
+      b.tap(segs(b).end); K.eq([b.shown("#liveSubPick"), b.log()], [false, TIED], `${what}: 閉じる`);
+      K.ok(b.sees(b.$("#liveEnd").children).every(Boolean), `${what}: 閉じると、案内の全部が見える`); held(K, b, `${what}・閉じたあと`);
+      rest(b); b.press(b.all("#liveEnd button").at(-1)); K.eq([b.shown("#liveEnd"), b.log()], [false, TIED], `${what}: 「このまま終了」のあと`);
+    }
+    return K.bad;
+  },
+  // 41 押した物が、押した所に残らなければ 0.4 秒待つ。残れば待たない
+  hold(src) {
+    const K = col(), b = paused(src).turn(844, 390), at = (what, el, note = false) => { rest(b); el.reach(); b.tap(el); if (note) lined(K, b, what); held(K, b, what); };   // note = 記録する押し
+    for (const how of Object.keys(OPEN)) { bar(b, 1); at(`${how}を開く`, OPEN[how](b)); if (how === "交代") at("退く選手を選ぶ", segs(b).list[0].nums[1]); at(`${how}を閉じる`, segs(b).end); }
+    bar(b, 1); open(b, "交代"); hit(b, segs(b).list[0].nums[1]); at("入る選手を選ぶ", segs(b).list[1].nums[0], true); K.eq(b.p.liveState.session.subs.length, 1, "交代が 1 つ入る");
+    for (const i of [0, 1, 2]) { const c = late(src); c.press("#liveStart"); c.to(c.App.match.time.h2.end + 1); pickTeam(c, 0); const el =c.all("#liveEnd button")[i], what = `案内の「${el.textContent}」`; hit(c, el); held(K, c, what); }
+    // 得点で同点になって、案内がはじめて出る
+    { const c = late(src); c.goal(0); rest(c); c.press("#liveStart"); c.to(c.App.match.time.h2.end + 1); rest(c); c.press(c.$("#liveTeams").children[1]); K.eq(c.shown("#liveEnd"), false, "1-0 では出ない"); c.$("#liveBar").scrollTop = 9999; hit(c, c.all("#liveEvents button")[0]); lined(K, c, "得点を入れた直後"); K.eq(c.shown("#liveEnd"), true, "1-1 で出る"); held(K, c, "得点で案内が出る"); }
+    // 押した時刻で比べる: 399 に押して 450 に届いた押しは、効かない
+    bar(b, 1); open(b, "時計合わせ"); hit(b, segs(b).end); tick(450); { const was = snap(b); for (const x of b.$("#liveTeams").children) x.click({ detail: 1, timeStamp: wall - 51 }); K.ok(snap(b) === was, "399 に押して 450 に届いた押し"); } works(K, b, "450 に押した押し");
+    // もう 1 度「⏱ AT」: 送りが詰まって動く形は待つ（閉じると、帯に送る余りが無くなる大きさ）
+    b.turn(956, 440); bar(b, 1); open(b, "AT"); rest(b); b.$("#liveBar").scrollTop = 20; b.tap(b.$("#liveAt")); K.eq(b.shown("#liveSubPick"), false, "もう 1 度「⏱ AT」で閉じる"); held(K, b, "もう 1 度「⏱ AT」・動く形");
+    // 帯が動かない高さ: 0 でも効く。キーボードの押しも、同じに見る
+    b.turn(844, 900); for (const how of ["時計合わせ", "AT"]) for (const o of [{}, { detail: 0, clientX: 0, clientY: 0 }]) { rest(b); b.tap(OPEN[how](b), o); works(K, b, `${how}を開いて動かない`); }
+    rest(b); b.tap(b.$("#liveAt")); if (!b.shown("#liveSubPick")) works(K, b, "もう 1 度「⏱ AT」・動かない形"); else K.ok(false, "もう 1 度「⏱ AT」で閉じない");
+    return K.bad;
+  },
+  // 42 試合中の PK の間に欄を閉じる: 帯の送りは 0 のまま、コースと「○」「✕」が指の下へ上がる
+  pkShut(src) {
+    const K = col();   // 帯の送りが 0 のまま押せるのは 844×390 だけ。667×320 は、見える所まで送ってから押す（閉じたあとは、どちらも 0）
+    for (const [what, way, pick] of [["時計合わせの「閉じる」", "#liveSync"], ["AT の「閉じる」", "#liveAt"], ["「やめる」", null, (b) => segs(b).end], ["入る選手", null, (b) => segs(b).list[1].nums[0]]]) for (const fail of ["", "set"]) for (const [W, H] of [[844, 390], [667, 320]]) {
+      const b = paused(src).turn(W, H), on = `${W}×${H}・${fail ? "保存できていない" : "保存できる"}・${what}`; b.fail = fail; b.p.liveSave();
+      if (!way) open(b, "交代");
+      for (const s of ["#livePk", '#pkKind [data-pkkind="match"]', "#pkGrid .cell"]) { rest(b); b.$(s).click(); }
+      if (way) { rest(b); b.$(way).click(); reachable(K, b, way === "#liveSync" ? "中継の経過時間" : "アディショナル", way === "#liveSync" ? 7 : 4, `${on}: 開いた直後`); }
+      else { rest(b); segs(b).list[0].nums[1].click(); reachable(K, b, "入る選手", 7, `${on}: 2 段目`); }
+      rest(b); const el = way ? segs(b).end : pick(b); K.eq(String(b.p.pkState.cell), b.$("#pkGrid .cell").dataset.cell, `${on}: コースを選んである`); b.$("#liveBar").scrollTop = 0; el.reach(); b.tap(el); K.eq([b.shown("#liveSubPick"), b.$("#liveBar").scrollTop], [false, 0], `${on}: 閉じて、送りは 0 のまま`); held(K, b, on);
+    }
+    return K.bad;
+  },
+  // 43 試合中の PK の間: 上に残るのは、保存できていない 1 行だけ。見出しが上に隠れた形から開くと、そのすぐ下に来る
+  pkTop(src) {
+    const K = col(), b = paused(src).turn(667, 320);   // 番号が 2 段になり、終わりまで送ると見出しが隠れる大きさ
+    for (const s of ["#livePk", '#pkKind [data-pkkind="match"]']) { rest(b); b.$(s).click(); }
+    for (const fail of ["", "set"]) {
+      rest(b); b.fail = fail; b.p.liveSave(); b.$("#liveLog").textContent = "知らせ"; b.$("#liveBar").scrollTop = 0; b.$("#liveSync").click(); rest(b); b.$("#liveBar").scrollTop = 9999;
+      const over = topOf(segs(b).list[0].head); rest(b); b.$("#liveSync").click(); const want = fail ? b.$("#liveWarn").getBoundingClientRect().bottom : 9;
+      K.ok(over < want - 1 && Math.abs(topOf(segs(b).list[0].head) - want) <= 0.5, `${fail ? "保存できていない" : "保存できる"}: 前 ${over} → ${topOf(segs(b).list[0].head)}（合わせる所 ${want}）`); hit(b, segs(b).end);
+    }
+    return K.bad;
+  },
+  // 44 欄も案内も出ていない押しは、いまのまま（押した物が残らなくても待たない）
+  outside(src) {
+    const K = col(), b = paused(src).turn(844, 390); b.dom.under = () => null;
+    b.all("#liveEvents button")[0].click(); works(K, b, "得点 → チーム");
+    b.$("#livePk").click(); b.$('#pkKind [data-pkkind="match"]').click(); K.eq([b.p.pkState.kind, b.p.pkState.mode], ["match", false], "「⚽ PK」→「試合中のPK」");
+    b.all("#pkGrid .cell")[4].click(); b.$("#pkOk").click(); K.eq(b.p.liveState.session.events.length, 2, "コース → 「○」");
+    return K.bad;
+  },
+  // 45 同点の案内が出ている間の、試合中の PK の「○」「✕」「↩ PK取消」と、記録の入れ替わり・全画面からの戻り
+  tiePk(src) {
+    const K = col(), first = (b) => b.document.activeElement === b.all("#liveEnd button")[0], cell = (b) => { rest(b); b.all("#pkGrid .cell")[4].click(); rest(b); };
+    const begin = () => { const b = inPk(src, 0), T = b.App.match.time; b.to(T.h1.end + 1); b.press("#liveHalf"); b.to(T.h2.end + 1); pickTeam(b, 0); return rest(b.turn(844, 390)); };
+    for (const stay of [false, true]) {   // stay = 押した物が、押した所に残る形か（場所の答えを決めて見る）
+      const b = begin(), after = (what) => { if (stay) works(K, b, `${what}・残る`); else held(K, b, `${what}・残らない`); rest(b); if (b.p.liveState.team !== b.App.match.teamOrder[0]) b.$("#liveTeams").children[0].click(); rest(b); };
+      const same = (x) => () => { const p = x.dom.pressed; return !stay ? null : p.seen ? p : x.all("#liveBar button").find((q) => q.seen && q.textContent === p.textContent) ?? null; };
+      b.dom.under = same(b); K.eq(b.shown("#liveEnd"), true, "0-0 の案内");
+      const kept = b.all("#liveEnd button")[0]; cell(b); b.$("#pkNg").click(); K.eq([b.shown("#liveEnd"), b.all("#liveEnd button")[0] === kept], [true, true], "「✕」: 描き直さずに残る"); after("「✕」");
+      cell(b); b.$("#pkOk").click(); K.eq(b.shown("#liveEnd"), false, "「○」で消える"); after("「○」");
+      b.dom.active = null; b.$("#pkUndo").click(); K.eq([b.shown("#liveEnd"), first(b)], [true, true], "取り消しで、また出る"); after("「↩ PK取消」");
+      // 出たまま、1-1 の記録に入れ替わる
+      const two = [0, 1].map((i) => ({ t: 600 + i, type: "goal", team: b.App.match.teamOrder[i], label: "得点" })); b.p.liveState.session = two.reduce((s, e) => L.withEvent(s, e), b.p.liveState.session); b.p.liveRebuild();
+      b.dom.active = null; b.$("#liveTeams").children[0].click(); K.eq([b.text("#liveEnd").includes("チームA 1 - チームB 1"), first(b)], [true, true], `点が替わって描き直す: ${b.text("#liveEnd")}`); after("点が替わる");
+      // 「PK 戦へ」→「試合中のPK」→ チーム: 前の中身のまま、また見える
+      b.all("#liveEnd button")[1].click(); rest(b); b.$('#pkKind [data-pkkind="match"]').click(); K.eq(b.shown("#liveEnd"), false, "戻っただけでは出ない"); rest(b); b.dom.active = null; b.$("#liveTeams").children[0].click(); K.eq([b.shown("#liveEnd"), first(b)], [true, false], "前の中身のまま見える"); after("案内がまた見える");
+      // 選ぶ欄を開いたまま、全画面から戻る（欄がまた見える分、押した物は下へ動くので、どちらの形でも待つ）
+      const c = paused(src).turn(844, 390); c.dom.under = same(c); const go = (s) => { rest(c); c.$(s).click(); };
+      for (const s of ["#livePk", '#pkKind [data-pkkind="match"]', "#liveSync", '#pkKind [data-pkkind="shootout"]']) go(s); K.eq(c.shown("#liveSubPick"), false, "全画面では、欄が見えない"); go('#pkKind [data-pkkind="match"]'); K.eq(c.shown("#liveSubPick"), true, "戻ると、欄が見える"); held(K, c, `全画面から戻る・${stay ? "動いた" : "残らない"}`);
+    }
+    return K.bad;
+  },
+  // 46 縦とパソコン: 帯の送りを 1 度も書かず、待ちも無い
+  upright(src) {
+    const K = col();
+    for (const phone of [true, false]) {
+      const b = boot(src, { phone }), what = phone ? "縦" : "パソコン"; if (phone) b.press("#tlToggle"); b.press("#btnLive"); b.press("#liveStart"); b.to(b.App.match.time.h1.end + 1); b.press("#liveHalf"); b.to(93 * 60); pickTeam(b, 0); b.press("#liveStart");
+      const box = b.$("#liveBar"); box.scrollTop = 39; b.dom.writes = 0; b.dom.under = () => null;   // 1 段目を終わりまで送ってから選ぶ形
+      const push = (el) => { const was = snap(b); el.click({ detail: 1 }); K.ok(snap(b) !== was, `${what}: 「${el.textContent}」がすぐ効く`); };
+      push(OPEN.交代(b)); K.eq(segs(b).list.map((s) => s.nums.length), [11], `${what}: 1 段目`); push(segs(b).list[0].nums[1]); K.eq([segs(b).list.map((s) => s.nums.length), segs(b).end.textContent], [[11, 7], "やめる"], `${what}: 2 段目`); push(segs(b).list[1].nums[0]);
+      push(b.$("#liveSync")); push(inBar(b, "+5分")); K.eq([b.shown("#liveEnd"), b.log()], [true, "時計を 98 分に合わせました"], `${what}: 同点の案内と、知らせ`); push(inBar(b, "−5分")); push(segs(b).end); push(b.$("#liveAt")); push(inBar(b, `前半の${AT}増やす`)); push(segs(b).end);
+      K.eq([b.dom.writes, box.scrollTop], [0, 39], `${what}: 帯の送り`);
+    }
+    return K.bad;
+  },
+  // 47 PK 戦の全画面から「試合中のPK」に替わったときだけ、知らせる
+  kindLog(src) {
+    const K = col(), b = paused(src), kind = (k) => { b.$("#liveLog").textContent = "前の知らせ"; b.press(`#pkKind [data-pkkind="${k}"]`); return b.log(); }, SAY = "試合中の PK を記録します";
+    b.press("#livePk"); K.eq([kind("match"), kind("match"), kind("shootout"), kind("shootout"), kind("match")], [SAY, "前の知らせ", "PK 戦モード（Esc で戻る）", "前の知らせ", SAY], "種類のボタン");
+    b.press("#livePk"); b.press("#livePk"); K.eq(b.log(), SAY, "閉じて開く: 前の知らせのまま"); b.$("#liveLog").textContent = ""; b.press("#livePk"); K.eq(b.log(), "", "閉じる");
+    return K.bad;
+  },
+});
+
 test("#208 ライブ: 開いて得点を入れて閉じると、開く前の試合・時刻・仮定・名簿の札・目線・画角に、画面ごと戻る", () => { assert.deepEqual(CHECKS.back(UI), []); });
 test("#208 ライブ: 編集の途中で開くと編集は閉じ、閉じると、動かした位置と「元に戻す」が続きに戻る", () => { assert.deepEqual(CHECKS.edit(UI), []); });
 test("#208 試合の切り替え: 編集を開いたまま替えても、画面が止まらず、編集が残らない", () => { assert.deepEqual(CHECKS.editSwitch(UI), []); });
@@ -730,3 +913,14 @@ test("#265 同点の案内: 点が替わると、ボタンと点を出し直す�
 test("#265 試合中の PK: 欄の作り直しが途中で止まった記録は、端末の保存を上書きしない", () => { assert.deepEqual(CHECKS.stuck(UI), []); });
 test("#265 試合中の PK: 記録しても取り消しても、欄とライブが開いたまま", () => { assert.deepEqual(CHECKS.open(UI), []); });
 test("#265 時間軸: 「前／次の出来事」は、試合中の PK に止まり（○ も ✕ も）、PK 戦の 1 本には止まらない", () => { assert.deepEqual(CHECKS.steps(UI), []); });
+test("#333 横向きのライブ: 交代・時計合わせ・アディショナルタイムの欄は、開いた直後も、入る選手の段が出た直後も、見出し・番号・終わりのボタンを送らずに押せる", () => { assert.deepEqual(CHECKS.reach(UI), []); });
+test("#333 横向きのライブ: 時計合わせとアディショナルタイムを続けて押す間、押しているボタンが動かない", () => { assert.deepEqual(CHECKS.steady(UI), []); });
+test("#333 横向きのライブ: 欄を開いたまま前半の終わりに届いても、押しているボタンが動かない。打ち消せなければ 0.4 秒待つ", () => { assert.deepEqual(CHECKS.half(UI), []); });
+test("#333 横向きのライブ: 欄を開いたまま同点で終わりに届くと、帯は動かさずに知らせ、閉じると案内の全部が見える", () => { assert.deepEqual(CHECKS.tie(UI), []); });
+test("#333 横向きのライブ: 押した物がその場所から無くなったら、0.4 秒は帯のどのボタンも効かない。残っていれば待たない", () => { assert.deepEqual(CHECKS.hold(UI), []); });
+test("#333 横向きのライブ: 試合中の PK の間に欄を閉じても、2 度押しがコースや「○」「✕」に入らない", () => { assert.deepEqual(CHECKS.pkShut(UI), []); });
+test("#333 横向きのライブ: 試合中の PK の間は、保存できていない 1 行のすぐ下に、欄の見出しを合わせる", () => { assert.deepEqual(CHECKS.pkTop(UI), []); });
+test("#333 横向きのライブ: 欄も案内も出ていない押しは、続けて押せる", () => { assert.deepEqual(CHECKS.outside(UI), []); });
+test("#333 横向きのライブ: 同点の案内が出ている間の PK の記録・取り消し・全画面からの戻りも、同じ決まりで待つ", () => { assert.deepEqual(CHECKS.tiePk(UI), []); });
+test("#333 縦とパソコンのライブ: 帯の送りを 1 度も書かず、続けて押せる", () => { assert.deepEqual(CHECKS.upright(UI), []); });
+test("#333 PK の欄: PK 戦の全画面から「試合中のPK」に替わったときだけ、知らせが替わる", () => { assert.deepEqual(CHECKS.kindLog(UI), []); });

@@ -77,6 +77,33 @@ const EST = `(() => { ${PARTS}
     if (r.width < 1 || miss) bad.push("「推定」の札が見えない: 「" + el.textContent + "」 5 点のうち " + (r.width < 1 ? 5 : miss)); }
   return JSON.stringify(bad); })()`;
 
+// ライブの、選ぶ欄（交代・時計合わせ・アディショナルタイム）。横向きで、開いた直後に、見出し・番号の全部・終わりのボタンが、送らずに見えて押せること（#333）。
+// 測るのは欄の中だけ（scope）。帯が動いて、上に残る知らせの下に入った出来事のボタンは、送れば押せる。送る前の形は「ライブ実況バー」で測っている。
+// open は、途中で止まっても hold まで進める（出せなかった画面を、合格に数えないため）。hold と close は、何も開いていない形でも止まらない。
+// then: 開いてから wait ミリ秒あとに、2 つ目の手（act）を押す。続けて押すと、2 度押しを防ぐ 0.4 秒の間なので効かない
+function pickScene(name, key, head, count, last, press, then) {
+  return { name, phone: true, scope: "#liveSubPick", holdName: name, then,
+    open: `(() => { try { document.querySelector("#btnLive").click(); document.querySelector("#liveTeams .btn").click(); document.querySelector("#liveStart").click();
+      ${press}; } catch { } return "ok"; })()`,
+    hold: `(() => { ${PARTS} const bad = [], box = q("#liveSubPick"), kids = box && getComputedStyle(box).display !== "none" ? [...box.children] : [];
+      const i = kids.map((k) => k.classList.contains("hint")).lastIndexOf(true), h = kids[i], end = kids[kids.length - 1];
+      if (!h || !h.textContent.startsWith(${JSON.stringify(head)})) return JSON.stringify([${JSON.stringify(`見出し「${head}」が出ていない`)}]);
+      const seen = (el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2; return !whole(el) && [r.top + 2, r.top + r.height / 2, r.bottom - 2].every((y) => at(el, x, y)); };
+      const nums = kids.slice(i).filter((k) => k.classList.contains("live-nums")).flatMap((k) => [...k.querySelectorAll("button")]), n = nums.filter(seen).length;
+      if (!seen(h)) bad.push(${JSON.stringify(`見出し「${head}」が、送らないと見えない`)});
+      if (nums.length !== ${count} || n !== ${count}) bad.push(${JSON.stringify(key)} + " " + n + "／" + nums.length + "（送らずに押せる数。要るのは ${count}）");
+      if (!end || end.textContent !== ${JSON.stringify(last)}) bad.push(${JSON.stringify(`「${last}」が無い`)}); else if (!seen(end)) bad.push(${JSON.stringify(`「${last}」が、送らないと押せない`)});
+      const log = q("#liveLog"), r = log.getBoundingClientRect(), b = q("#liveBar").getBoundingClientRect();
+      if (r.height < 11 || r.top < b.top || ![2, 9, 16].every((y) => at(log, r.left + r.width / 2, r.top + y))) bad.push("知らせの始めの行が見えない");
+      return JSON.stringify(bad); })()`,
+    // 欄は閉じずに「✕ 終了」を押す（「閉じる」を先に押すと、そのあとの 0.4 秒は「✕ 終了」が効かない）
+    close: `(() => { const bad = [], key = "rpdx.live.autosave.v1", bar = document.querySelector("#liveBar"), on = () => !!bar && getComputedStyle(bar).display !== "none";
+      if (on()) document.querySelector("#liveExit").click(); localStorage.removeItem(key);
+      if (on()) bad.push("「✕ 終了」で、ライブの帯が閉じない"); if (localStorage.getItem(key) !== null) bad.push("端末の保存が残る");
+      return JSON.stringify(bad); })()` };
+}
+const SUB = `[...document.querySelectorAll("#liveEvents button")].find((x) => x.textContent.includes("交代")).click()`;
+
 const SCENES = [
   // est: 横向きのとき、「推定」の札 2 つが見えていることも測る（ひな形の試合は未較正なので、2 つとも出る）
   { name: "分析画面（初期表示）", open: `"ok"`, est: true },
@@ -103,9 +130,9 @@ const SCENES = [
       const n = (JSON.parse(localStorage.getItem("rpdx.live.autosave.v1") || "{}").live || { events: [] }).events.length; if (n !== 1) bad.push("記録が 1 つでない: " + n);
       q("#liveExit").click(); localStorage.removeItem("rpdx.live.autosave.v1"); return JSON.stringify(bad); })()` },
   // 編集とライブは同時に開かない（#208）。帯が重なると、どちらかが押せなくなる
-  { name: "編集を開いてからライブを開く", open: `(document.querySelector("#btnEdit").click(), document.querySelector("#btnLive").click(), "ok")`,
+  { name: "編集を開いてからライブを開く", open: `(document.querySelector("#btnEdit").click(), globalThis.probeEdited = document.querySelector("#editBar").classList.contains("open"), document.querySelector("#btnLive").click(), "ok")`,
     mustSee: ["#liveStart", "#liveUndo"], holdName: "編集",
-    hold: `JSON.stringify(document.querySelector("#editBar").classList.contains("open") ? ["ライブを開いても、編集が開いたまま"] : [])` },
+    hold: `JSON.stringify([...(globalThis.probeEdited ? [] : ["ライブを開く前に、編集が開いていない"]), ...(document.querySelector("#editBar").classList.contains("open") ? ["ライブを開いても、編集が開いたまま"] : [])])` },
   { name: "PK コース記録", open: `(document.querySelector("#btnLive").click(), document.querySelector("#livePk").click(), "ok")`,
     mustSee: ["#pkGrid", "#pkOk", "#pkNg"] },
   // 試合中の PK は、ライブの帯の中に出る。横向きでは、知らせ・チーム・コース・○ ✕ を、送らずに押せること（#297）。縦は、送って押す並びのまま
@@ -121,6 +148,10 @@ const SCENES = [
     close: `(() => { document.querySelector('#pkKind [data-pkkind="shootout"]').click(); document.querySelector("#livePk").click();
       const left = ["pk-mode", "pk-open"].filter((c) => document.body.classList.contains(c)).map((c) => "閉じても印が残る: " + c);
       document.querySelector("#liveExit").click(); localStorage.removeItem("rpdx.live.autosave.v1"); return JSON.stringify(left); })()` },
+  pickScene("交代の欄（退く選手）", "退く", "退く選手", 11, "やめる", SUB),
+  pickScene("交代の欄（入る選手）", "入る", "入る選手", 7, "やめる", SUB, { wait: 500, act: `document.querySelectorAll("#liveSubPick .live-nums button")[1].click()` }),
+  pickScene("時計合わせの欄", "時計", "中継の経過時間", 7, "閉じる", `document.querySelector("#liveSync").click()`),
+  pickScene("アディショナルタイムの欄", "AT", "アディショナルタイム", 4, "閉じる", `document.querySelector("#liveAt").click()`),
   // 端末の保存を読み込めなかったときの選択の箱（SEC-01）。通常の起動では出ないので、読めない保存を入れてから出す。
   // 測るのは箱の中だけ（scope）。箱のまわりの画面は上の画面で測っている。覆われているかは画面全体で判定する。
   // hold: 出した直後にフォーカスが箱の中にあり、文が role="alert" であることも確かめる。
@@ -311,8 +342,11 @@ export const uiProbe = async ({ url = URL_, width = W, height = H, scene = "", t
     await sleep(250);
     const okOpen = await p.evaluate(`(() => { try { return ${sc.open}; } catch (e) { return "skip:" + e.message; } })()`);
     if ((okOpen + "").startsWith("skip:")) { results.push({ name: sc.name, skipped: (okOpen + "").slice(5) }); continue; }
+    // 2 つ目の手。できなかったら、飛ばさずに指摘にして、あとの確かめと片付けへ進む
+    const undone = [];
+    if (sc.then) { await sleep(sc.then.wait); const why = await p.evaluate(`(() => { try { ${sc.then.act}; return ""; } catch (e) { return e.message || "例外"; } })()`); if (why) undone.push(`2 つ目の手ができなかった（${why}）`); }
     // 出した直後の確かめ（フォーカス・読み上げ）。落ち着いたあとにもう一度見て、どちらかで外れたら数える
-    const extra = sc.hold ? JSON.parse(await p.evaluate(sc.hold)) : [];
+    const extra = [...undone, ...(sc.hold ? JSON.parse(await p.evaluate(sc.hold)) : [])];
     await sleep(450);
     if (sc.hold) for (const m of JSON.parse(await p.evaluate(sc.hold))) if (!extra.includes(m)) extra.push(m);
     const est = sc.est && phone ? JSON.parse(await p.evaluate(EST)) : [];
