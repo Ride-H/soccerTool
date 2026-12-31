@@ -927,6 +927,18 @@ export const REQUIREMENTS = [
     ],
   },
   {
+    id: "UX-20", area: "ux", status: "held", issue: 296,
+    text: "試合の終わりで「▶ 再生」か空白のキーを押すと、始めから再生する。終わりに着いただけ・終わりの時刻の URL を開いただけでは戻らない。ライブの間は、押しても時刻は時計のまま",
+    source: "issue#296",
+    checks: [
+      { kind: "test", file: "uiseek.test.mjs", name: "#296 試合の終わりで「▶ 再生」か空白のキーを押すと、始めから再生する（延長なし・延長あり・自作の試合）" },
+      { kind: "test", file: "uiseek.test.mjs", name: "#296 終わりに着いたら止まったままで、自分からは始めに戻らない" },
+      { kind: "test", file: "uiseek.test.mjs", name: "#296 終わりの時刻の URL を開いただけでは、始めに戻らない" },
+      { kind: "test", file: "uiseek.test.mjs", name: "#296 ライブの間は、終わりで押しても時刻が時計のまま" },
+      { kind: "test", file: "uiseek.test.mjs", name: "#296 再生と停止を替える所は、決めた所だけ（人が押す操作は togglePlay を通す）" },
+    ],
+  },
+  {
     id: "POL-01", area: "docs", status: "held", issue: 187,
     text: "PK コース記録は事実（記録）層として扱い、確率・次の 1 本・順位付けを表示しない",
     source: "issue#187",

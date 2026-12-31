@@ -1725,7 +1725,12 @@ self.onmessage = (e) => {
   };
   // 利用者が時刻を動かす操作は、全部ここを通る。先にスローを終えるので、選んだ時刻から、元の速さと視点で続く（#292）
   const seek = (t) => { endGoalReplay(); App.t = clamp(t, 0, E.playedRange(App.match).t1); };
-  $("#btnPlay").onclick = () => setPlaying(!App.playing);
+  // 人が「▶ 再生／❚❚ 停止」か空白のキーを押したとき。跳ぶのは人が押した時だけなので、setPlaying の中には入れない（起動の再生も setPlaying を通る）
+  const togglePlay = () => {
+    if (!App.playing && !liveState.session && App.t >= E.playedRange(App.match).t1) seek(0);   // 終わりで押したら、始めから（#296）
+    setPlaying(!App.playing);
+  };
+  $("#btnPlay").onclick = togglePlay;
   const evTimes = () => E.eventsOf(App.match, activeScenario())
     .filter(e => ["goal", "penalty", "yellow", "red", "save", "kickoff", "halftime"].includes(e.type)).map(e => e.t);
   $("#btnPrevEv").onclick = () => {
@@ -3767,7 +3772,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
         return;
       }
     }
-    if (e.code === "Space") { e.preventDefault(); setPlaying(!App.playing); }
+    if (e.code === "Space") { e.preventDefault(); togglePlay(); }
     else if (e.code === "ArrowRight") seek(App.t + 15);
     else if (e.code === "ArrowLeft") seek(App.t - 15);
     else if (e.code === "KeyH") cycleFieldMode();
