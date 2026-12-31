@@ -447,8 +447,10 @@ body.showkeys #keyhelp { display: block; }
   #tlHead { flex-wrap: nowrap; overflow-x: auto; }
   #tlHead .spacer { display: none; }
   #tlCanvas { height: 92px; }
-  /* 選手リストの内部スクロールを解除し、ドックを1つのスクロールに（配置/交代へ到達可能に） */
-  .plist { max-height: none; }
+  /* 選手リストの内部スクロールを解除し、ドックを1つのスクロールに（配置/交代へ到達可能に）。
+     中で送れない一覧に contain が残ると、指の送りが外の引き出しへ渡らない（#337）。止めるのは外の .dock */
+  .plist { max-height: none; overscroll-behavior: auto; }
+  #subList { overscroll-behavior: auto; }
   /* スコアボード=小型化（支配率バーは省略して枠を縮小・ピッチを広く） */
   #scoreboard { border-radius: 10px; max-width: 92vw; }
   #scoreboard .team { padding: 3px 8px; font-size: 10px; gap: 5px; }

@@ -471,6 +471,15 @@ export const REQUIREMENTS = [
     ],
   },
   {
+    id: "UX-17", area: "ux", status: "held", issue: 337,
+    text: "スマホの並びでは、名簿と短い交代の一覧の上から指で送っても、引き出しが動く",
+    source: "issue#337",
+    checks: [
+      { kind: "test", file: "uicontract.test.mjs", name: "#337 スマホの並びでは、名簿と交代の一覧の上からの送りを引き出しへ渡し、ほかの幅では一覧の中で止める" },
+      { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
+    ],
+  },
+  {
     id: "LIVE-05", area: "ux", status: "held",
     text: "中継に合わせて時計を操作できる（開始・一時停止・再開・時刻合わせ）",
     source: "issue#180",

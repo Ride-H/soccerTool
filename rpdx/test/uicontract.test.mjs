@@ -444,6 +444,23 @@ test("画面層: スマホの並びでは、知らせをインスペクタより
   }
 });
 
+test("#337 スマホの並びでは、名簿と交代の一覧の上からの送りを引き出しへ渡し、ほかの幅では一覧の中で止める", () => {
+  const css = readCss(), rules = cssRules(css);
+  // 画面の実測（ui-probe）は、この条件に当たる大きさでだけ指の送りを見る。字がずれると、1 度も送らずに合格しうる
+  const tool = readFileSync(join(root, "tools", "ui-probe.mjs"), "utf8").match(/^const PHONE_CSS = "([^"\n]+)";$/m)?.[1];
+  assert.equal([...css.matchAll(/@media[^{]*/g)].filter((m) => m[0].trim() === `@media ${tool}`).length, 1, `ui-probe の PHONE_CSS（${tool}）と同じ字の @media が、app.css に 1 つ在る。片方を変えるときは、もう片方も直す`);
+  const at = (env) => ["plist", "subList", "dockL", "dockR"].map((id) => cssValue(rules, { id }, "overscroll-behavior", env)).concat(["plist", "subList"].map((id) => cssValue(rules, { id }, "max-height", env)));
+  // 中で送れない一覧（名簿は高さの上限が無い・交代の一覧は行が少ない）に contain が残ると、指の送りがどこも動かさない
+  for (const [w, h, coarse = true] of [[390, 844], [360, 800], [667, 375], [844, 390], [932, 430], [956, 440], [768, 1024], [860, 1100], [800, 700, false]])
+    assert.deepEqual(at({ w, h, coarse }), ["auto", "auto", "contain", "contain", "none", "210px"], `${w}×${h}・${coarse ? "指" : "マウス"}: 一覧は渡し、引き出しが止める`);
+  for (const [w, h, coarse = true] of [[1280, 800, false], [861, 700, false], [1024, 768], [861, 1100]])
+    assert.deepEqual(at({ w, h, coarse }), ["contain", "contain", "contain", "contain", "268px", "210px"], `${w}×${h}・${coarse ? "指" : "マウス"}: 前のまま`);
+  const kept = rules.filter((r) => /(?:^|[;\s])overscroll-behavior:\s*contain/.test(r.body)).map((r) => r.sels.join(", ")).sort();
+  assert.deepEqual(kept, ["#subList", ".dock", ".plist", "body.pk-mode .pk-pre"],
+    "overscroll-behavior: contain を書く決まりは 4 つ。足すときは、中で送れない形が無いかを見てから、ここを直す（#267 で 5 つになる見込み）");
+  assert.equal((css.match(/overscroll-behavior-/g) || []).length, 0, "向きごとの書き方は使わない（上の計算が読めず、すり抜ける）");
+});
+
 test("#297 横向き: 条件の字は 1 種類ずつで、横向きのまとまりは 1 つ・ファイルのいちばん後ろ・端の余白を読む", () => {
   const css = readCss();
   const heads = [...css.matchAll(/@media[^{]*/g)].map((m) => m[0].trim());

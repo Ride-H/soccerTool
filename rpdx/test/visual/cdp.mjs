@@ -162,6 +162,10 @@ export const launch = async ({ width = 1280, height = 800 } = {}) => {
         if (r.exceptionDetails) throw new Error("ページ内評価エラー: " + (r.exceptionDetails.text || "") + " " + JSON.stringify(r.exceptionDetails.exception || {}));
         return r.result.value;
       },
+      // 指で縦に送る（dy > 0 = 指が下へ = 中身は上へ戻る）。はずみは付けない。返事は、送り終わってから来る（#337）
+      async swipe({ x, y, dy }) {
+        await send("Input.synthesizeScrollGesture", { x, y, yDistance: dy, speed: 1200, gestureSourceType: "touch", preventFling: true }, sessionId);
+      },
       async screenshot(opts = {}) {
         // opts.clip = {x,y,width,height,scale}: 部分拡大撮影（継ぎ目・細部の検分用）
         const params = { format: "png" };
