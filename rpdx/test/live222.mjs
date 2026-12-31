@@ -243,9 +243,11 @@ export const pastCheck = (fresh, n) => {
 // 0.5 秒刻みで、ピッチの上にいて入退場の途中でない選手の速さ［m/s］の最大を返す（role = その刻みの役）。
 // skip に入る区間（キックオフの前後など）にかかる 1 刻みは数えない。
 // field = { spans, gk } を渡すと、spans の区間では GK（gk に入る選手）だけを数える（喜びの動きの層を分けて見るため）。
-export const speedScan = (R, m, sc, t0, t1, skip = [], field = null) => {
+// 止める線 stop を渡すと、超えた刻みで走査をやめる（渡さなければ終わりまで）。そのときの v は、始めに線を超えた刻みの中の最大。
+// to = 見終えた時刻（終わりまで見たら t1）。
+export const speedScan = (R, m, sc, t0, t1, skip = [], field = null, stop = Infinity) => {
   const DT = 0.5, E = R.engine;
-  let prev = null, worst = { v: 0, who: null, role: null, t: null }, nan = 0;
+  let prev = null, worst = { v: 0, who: null, role: null, t: null }, nan = 0, to = null;
   const steps = Math.floor((t1 - t0) / DT + 1e-9);
   for (let i = 0; i <= steps; i++) {
     const t = t0 + i * DT, st = E.stateAt(m, sc, t), cur = new Map();
@@ -260,9 +262,10 @@ export const speedScan = (R, m, sc, t0, t1, skip = [], field = null) => {
         if (v > worst.v) worst = { v, who: k, role: p.role, t };
       }
     }
-    prev = cur;
+    prev = cur; to = t;
+    if (worst.v > stop) break;
   }
-  return { ...worst, nan };
+  return { ...worst, nan, to };
 };
 // 流れの値（攻めた側を ＋）の「影響の始まり」と「始まりの値」を、製品の関数を呼ばずに計算する。
 // 返すのは、延長の得点ごとの { t, team, ok }。ok = 始まりから得点までの秒が「値の差 × 12 秒」以上（得点の瞬間に 0.95 へ届く組）
@@ -339,12 +342,13 @@ export const speedCase = (R, n) => {
   return { n, kind, cfg, time: T, evs, skip, field, plus: base.possessionPlus || A };
 };
 // 1 試合を見る: 延長の中の最大の速さと、得点の瞬間の流れの値（どちらに攻めても、攻めた側を ＋）
-export const speedCheck = (fresh, n) => {
+// 止める線 stop を渡したときの v は、延長の中の最大とは限らない。end = 延長の終わりの時刻（to と同じなら、終わりまで見た）
+export const speedCheck = (fresh, n, stop = Infinity) => {
   const R = fresh(), c = speedCase(R, n), m = R.live.matchOf(buildLive(R, c.cfg, c.evs)), sc = R.engine.actualScenario(m), T = c.time;
-  const top = speedScan(R, m, sc, T.h3.start, T.h4.end, c.skip, c.field);
+  const top = speedScan(R, m, sc, T.h3.start, T.h4.end, c.skip, c.field, stop);
   const flows = flowReach(T, c.plus, c.evs).map((g) => ({ ...g,
     v: (g.team === c.plus ? 1 : -1) * R.noise.spline(m.possessionKP, Math.min(g.t, g.t >= T.h4.start ? T.h4.end - 1 : T.h3.end - 1))[0] }));
-  return { n, kind: c.kind, ...top, flows };
+  return { n, kind: c.kind, ...top, end: T.h4.end, flows };
 };
 
 /* ---------------- キックオフの 2〜14 秒後の速さ（1 回 = 1 試合の 1 つのキックオフ） ----------------
