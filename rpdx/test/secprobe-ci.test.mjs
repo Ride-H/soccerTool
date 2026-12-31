@@ -82,7 +82,7 @@ test("SEC: 表示の試験は、経路に別名があっても直接起動を見
 test("SEC: 構成ごとに期待するページ数を固定している（違えば不合格の行を出す）", async () => {
   const P = await import("../tools/sec-probe.mjs");
   const { WRITE_SITES, COVERAGE_EXCEPTIONS } = await import("./secsites.mjs");
-  assert.deepEqual({ ...P.EXPECT }, { build: 1, A: 20, A2: 12, ctl: 1, names: 4, worker: 1, cov: 48 });
+  assert.deepEqual({ ...P.EXPECT }, { build: 1, plan: 1, A: 20, A2: 12, ctl: 1, names: 4, worker: 1, cov: 48 });
   assert.equal(P.EXPECT.cov, Object.keys(WRITE_SITES).length - Object.keys(COVERAGE_EXCEPTIONS).length, "実行率の分母は一覧から例外を除いた数");
   assert.match(probeSrc, /report\("ページ数", /);
   assert.equal(P.SLACK >= 1, true);
@@ -93,6 +93,9 @@ test("SEC: 構成ごとに期待するページ数を固定している（違え
   assert.equal(P.countOk({ ...full, A: 18 }, ents), false, "ページが減れば不合格");
   assert.equal(P.countOk(full, ents.slice(1)), false, "入口が減れば不合格");
   for (const e of ents) assert.equal(typeof e.seen, "number", `${e.key} に見えた印の下限がある`);
+  assert.deepEqual(P.countsDiffer(ents), [], "見本の欄の数が、一覧（secfields.mjs）と同じ");
+  // 計画の行は、構成の指定の外で必ず出す。合否は planLine が決める
+  assert.match(probeSrc, /\n    const planned = judgePlan\(ents, plans, LISTS, \{ unknown: unknownNames\(only, pick\) \}\);\n    report\("印の計画", \.\.\.planLine\(planned\)\);\n    count\.plan = 1;\n/);
 });
 
 test("SEC: 名前の構成の合否は、手順の失敗を数え、確かめた項目がすべて真のときだけ合格", async () => {
