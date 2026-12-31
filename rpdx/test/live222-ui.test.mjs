@@ -21,14 +21,15 @@ const defOf = (src, name) => {
   return end < 0 ? rest : rest.slice(0, end + 1);
 };
 const NAMES = ["teamOrder", "LIVE_EVENTS", "liveState", "liveTimeNow", "liveOnly", "liveRecord", "liveNoteAdd", "liveNoteUndo", "LIVE_BREAK",
-  "LIVE_LS", "liveSave", "liveHasSaved", "liveRebuild", "liveLog", "liveSetExtra", "liveRenderEnd", "liveRenderBar", "livePickSub", "liveAdd",
+  "LIVE_LS", "liveSave", "liveHasSaved", "liveRebuild", "liveLog", "liveSetExtra", "liveRenderEnd", "liveRenderBar",
+  "liveLand", "livePress", "liveWait", "livePickOpen", "liveName", "LIVE_TIED", "livePickShow", "livePickKeep", "livePickSub", "liveAdd",
   "pkState", "pkTeamKeys", "pkTeam", "pkReset", "pkFillWho", "pkRefresh","pkRenderOrder", "pkRenderResult", "pkFilter", "pkRenderTally", "pkFieldOf", "pkCommit", "bindPk", "bindLive", "liveTick"];
 
 // 偽の画面。at = 試合の時刻まで進める・press = ボタンを押す・add = チームを選んで出来事を押す
 const bench = (src, { cfg = G.template(), session = null, holds = {} } = {}) => {
   let wall = 1_000_000;
   const noop = () => {};
-  const make = () => ({ style: {}, dataset: {}, children: [], textContent: "", value: "", classList: { add: noop, remove: noop, toggle: noop }, setAttribute: noop, focus: noop,
+  const make = () => ({ style: {}, dataset: {}, children: [], textContent: "", value: "", classList: { add: noop, remove: noop, toggle: noop }, setAttribute: noop, focus: noop, addEventListener: noop,
     appendChild(c) { this.children.push(c); return c; }, replaceChildren(...c) { this.children = c; }, hasChildNodes() { return this.children.length > 0; } });
   // 選ぶ欄: 一覧を作り直すと先頭に戻り、一覧に無い番号を入れると空になる
   const select = () => { let v = ""; const el = make(); el.options = []; return Object.defineProperty(el, "value", { get: () => v, set: (x) => { v = el.options.includes(String(x)) ? String(x) : ""; } }); };
@@ -42,7 +43,7 @@ const bench = (src, { cfg = G.template(), session = null, holds = {} } = {}) => 
   const App = { match: null, t: 0 };
   // 交代を選ぶ画面が読む「いまピッチに居る選手」は、先発の一覧で代える（位置を計算しないため）
   const stateAt = (m) => ({ players: m.teamOrder.flatMap((team) => Object.values(m.teams[team].phases[0].assign).map((no) => ({ team, no, onPitch: true }))) });
-  const env = { R: RPDX, E: { ...E, stateAt }, G, SCN: RPDX.scenlib, App, $, holds, clamp: RPDX.noise.clamp, Date: { now: () => wall }, renderer: null,
+  const env = { R: RPDX, E: { ...E, stateAt }, G, SCN: RPDX.scenlib, App, $, holds, clamp: RPDX.noise.clamp, Date: { now: () => wall }, renderer: null, getComputedStyle: () => ({ getPropertyValue: () => "0" }),   // 0 = 縦とパソコンの並び
     document: { createElement: make, querySelectorAll: (sel) => sel.split(",").flatMap((x) => lamps[x.trim()] ?? []), body: make() },
     localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { order.push("保存"); store.set(k, v); }, removeItem: (k) => { store.delete(k); } },
     markup, EMPTY: "", putMarkup: (el, m) => { el.options = [...m.matchAll(/<option value="([^"]*)"/g)].map((x) => x[1]); el.value = el.options[0]; },

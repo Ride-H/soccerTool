@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-IGumlgtUGFc8j3pXdKJhUQP8wG7+PdUT8ZXt94yYSww=' 'sha256-+A251VWZQM5GRTiqwhG35tniEhynrqhBIMgYz+zUAz4='; style-src 'unsafe-inline'; style-src-elem 'sha256-SKcCQp2UOwNLFEfqEek6JKrsQBWIxuYWGFxWY2Sx5QQ='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-IGumlgtUGFc8j3pXdKJhUQP8wG7+PdUT8ZXt94yYSww=' 'sha256-m0GHHxACZ5NywzXPd1SwNtI8hlwbiS4JvF5eoPmVhuU='; style-src 'unsafe-inline'; style-src-elem 'sha256-SKcCQp2UOwNLFEfqEek6JKrsQBWIxuYWGFxWY2Sx5QQ='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <script>window.__rpdxCsp=0;document.addEventListener("securitypolicyviolation",function(e){window.__rpdxCsp++;try{console.warn("CSP",e.violatedDirective,e.blockedURI)}catch(_){}});</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RPD-X | 日本 × ブラジル 2026 — D²-Field 戦術解析</title>
@@ -16259,14 +16259,15 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     el.textContent = liveState.saved === false ? base + note : base;
     document.body.classList.toggle("live-unsaved", liveState.saved === false);   // 横向きのスマホでは、右の欄のいちばん上にも 1 行出す（#297）
   };
+  // 横向きのスマホの並びか（--land は app.css。向きが替わるので、毎回読む）
+  const liveLand = () => getComputedStyle(document.documentElement).getPropertyValue("--land").trim() === "1";
   // ライブ中に断った訳を、帯に書いて、見える所まで送る。横向きのスマホでは、選手の欄が帯の前に在る間と、
-  // 試合中の PK で文の終わりが切れている間は、画面の下の知らせでも出す（--land は app.css。向きが替わるので、毎回読む）
+  // 試合中の PK で文の終わりが切れている間は、画面の下の知らせでも出す
   const liveRefuse = (text) => {
     const log = $("#liveLog");
     liveLog(text);
-    const land = getComputedStyle(document.documentElement).getPropertyValue("--land").trim() === "1";
     const cut = pkState.open && log.scrollHeight > log.clientHeight;
-    if (land && ($("#inspector").classList.contains("open") || cut)) toast(text, "error");
+    if (liveLand() && ($("#inspector").classList.contains("open") || cut)) toast(text, "error");
     log.scrollIntoView({ block: "nearest" });
   };
   const liveHasSaved = () => { try { return !!localStorage.getItem(LIVE_LS); } catch { return false; } };
@@ -16536,6 +16537,36 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     liveUnsaved();
   };
 
+  /* ---- 横向きのスマホで、選ぶ欄（交代・時計合わせ・アディショナルタイム）を見える所に出す（#333） ----
+     縦とパソコンでは、下のどれも何もしない（--land が 1 のときだけ働く）。 */
+  const livePress = { free: 0, e: null };      // free = この時刻より前の押しは効かせない。ほかは、いまの押しの控え
+  const liveWait = () => { livePress.free = performance.now() + 400; };   // 2 度押しの間違いを防ぐ長さ。400 は見込みの数
+  const livePickOpen = () => $("#liveSubPick").offsetHeight > 0 || $("#liveEnd").offsetHeight > 0;
+  const liveName = (b) => b.getAttribute("aria-label") || b.textContent;
+  const LIVE_TIED = "同点で、試合の終わりに届きました";
+  // 欄を、見える所まで送る。head = いま見せる段の見出し。入り切らなければ、見出しを上の端に合わせる（終わりのボタンより番号が先）
+  const livePickShow = (head) => {
+    const box = $("#liveSubPick");
+    if (!liveLand() || !box.offsetHeight) return;   // 見えていない欄（PK 戦の全画面）では、何もしない
+    const bar = $("#liveBar"), pad = parseFloat(getComputedStyle(bar).paddingTop), y0 = bar.getBoundingClientRect().top + bar.clientTop;
+    // 送ったあとも上に残る物（保存できていない 1 行・知らせ）の、下の端。いまの場所ではなく、上の端に付いた形で数える
+    const top = y0 + Math.max(0, ...["#liveWarn", "#liveLog"].map((s) => { const el = $(s), c = getComputedStyle(el);
+      return el.offsetHeight && c.position === "sticky" ? pad + parseFloat(c.top) + el.offsetHeight : 0; }));
+    const h = head.getBoundingClientRect().top - top, over = box.getBoundingClientRect().bottom - (y0 + bar.clientHeight);
+    bar.scrollTop += h < 0 ? h : Math.min(Math.max(0, over), h);   // 切り上げも切り捨てもしない
+  };
+  // 続けて押すボタンを、指の下から動かさない（知らせや頭の段の数が替わった分を、帯の送りで打ち消す）
+  const livePickKeep = (fn) => {
+    const nums = () => $("#liveSubPick .live-nums");
+    if (!liveLand() || !nums() || !nums().offsetHeight) { fn(); return; }
+    const bar = $("#liveBar"), a = nums().getBoundingClientRect().top, off = () => (nums() ? nums().getBoundingClientRect().top - a : 0);
+    fn();
+    // 同点の案内は欄の下に出るので、送らずに知らせで伝える。戻って案内が消えたら、その知らせも消す
+    if ($("#liveEnd").offsetHeight) liveLog(LIVE_TIED); else if ($("#liveLog").textContent === LIVE_TIED) liveLog("");
+    bar.scrollTop += off();
+    if (Math.abs(off()) > 1) liveWait();   // 送りの端に当たって、打ち消し切れなかった
+  };
+
   // 交代は「誰と誰か」が要るので、番号を押して選ぶ 2 段の入力にする。
   // 数字入力（prompt）はスタンドで使えないので、押せる大きさのボタンで並べる。
   const livePickSub = () => {
@@ -16548,8 +16579,9 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     let out = null;
     const draw = () => {
       wrap.replaceChildren();
+      let head = null;   // いま見せる段の見出し（終わりの段）
       const row = (title, nums, fn, sel) => {
-        const h = document.createElement("div"); h.className = "hint"; h.textContent = title; wrap.appendChild(h);
+        const h = head = document.createElement("div"); h.className = "hint"; h.textContent = title; wrap.appendChild(h);
         const g = document.createElement("div"); g.className = "live-nums";
         for (const n of nums) {
           const b = document.createElement("button");
@@ -16571,6 +16603,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       cancel.className = "btn"; cancel.textContent = "やめる";
       cancel.onclick = () => { wrap.style.display = "none"; wrap.replaceChildren(); };
       wrap.appendChild(cancel);
+      livePickShow(head);
     };
     wrap.style.display = "";
     draw();
@@ -17015,6 +17048,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     for (const el of document.querySelectorAll("#pkKind [data-pkkind]"))
       el.onclick = () => {
         pkState.kind = el.dataset.pkkind;
+        if (pkState.kind === "match" && pkState.mode) liveLog("試合中の PK を記録します");   // 全画面から替わったときだけ（「Esc で戻る」を残さない）
         if (pkState.kind === "shootout") pkEnterMode(); else pkExitMode();
         pkReset(); pkState.who = ""; pkFillWho(); pkRenderTally();
       };
@@ -17111,10 +17145,12 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
               const old = liveState.session.cfg[key] ?? (key === "added1" ? 2 : 5), v = clamp(old + d, 0, 30);
               // cfg の差し替えで終端が動く。入力済みの記録は live.withCfg が保持する。
               liveState.session = R.live.withCfg(liveState.session, { ...liveState.session.cfg, [key]: v });
-              liveRebuild(); liveSave(); liveRenderBar(); draw();
-              // #222: 後半の終わりの区切りで後半を延ばすと、時計も新しい終わりへ動く。「▶ 開始」だけではすぐ止まるので、続け方を知らせる
-              if (key === "added2" && v > old && R.live.breakAt(liveState.session, App.match, Date.now()) === "h3")
-                liveLog("後半を続けるときは、「時計合わせ」で戻してから「▶ 開始」を押してください");
+              livePickKeep(() => {
+                liveRebuild(); liveSave(); liveRenderBar(); draw();
+                // #222: 後半の終わりの区切りで後半を延ばすと、時計も新しい終わりへ動く。「▶ 開始」だけではすぐ止まるので、続け方を知らせる
+                if (key === "added2" && v > old && R.live.breakAt(liveState.session, App.match, Date.now()) === "h3")
+                  liveLog("後半を続けるときは、「時計合わせ」で戻してから「▶ 開始」を押してください");
+              });
             };
             g.appendChild(b);
           }
@@ -17127,7 +17163,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
         wrap.appendChild(close);
       };
       wrap.style.display = wrap.style.display === "none" || !wrap.hasChildNodes() ? "block" : "none";
-      if (wrap.style.display === "block") draw();
+      if (wrap.style.display === "block") { draw(); livePickShow(wrap.firstChild); }
     };
 
     $("#liveSync").onclick = () => {
@@ -17145,7 +17181,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
           b.onclick = () => {
             const v = Math.max(0, Math.min(130, cur + d));
             liveState.session = R.live.withClock(liveState.session, "sync", Date.now(), v * 60);
-            liveSave(); liveLog(`時計を ${v} 分に合わせました`); draw(); liveRenderBar();
+            livePickKeep(() => { liveSave(); liveLog(`時計を ${v} 分に合わせました`); draw(); liveRenderBar(); });
           };
           g.appendChild(b);
         };
@@ -17155,7 +17191,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
           b.className = "btn"; b.textContent = m2 + "分";
           b.onclick = () => {
             liveState.session = R.live.withClock(liveState.session, "sync", Date.now(), m2 * 60);
-            liveSave(); liveLog(`時計を ${m2} 分に合わせました`); draw(); liveRenderBar();
+            livePickKeep(() => { liveSave(); liveLog(`時計を ${m2} 分に合わせました`); draw(); liveRenderBar(); });
           };
           g.appendChild(b);
         }
@@ -17165,7 +17201,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
         done.onclick = () => { wrap.style.display = "none"; wrap.replaceChildren(); };
         wrap.appendChild(done);
       };
-      wrap.style.display = ""; draw();
+      wrap.style.display = ""; draw(); livePickShow(wrap.firstChild);
     };
     $("#liveResume").onclick = () => liveRestore();
     $("#liveNameApply").onclick = () => {
@@ -17207,6 +17243,25 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       liveLog(on ? "延長を行います（120分まで）。一覧の「分」は、90+4' のような書き方に変わります" : "延長を行いません");
     });
     $("#liveExit").onclick = liveExit;
+    // 横向きのスマホ: 選ぶ欄か同点の案内が見えている押しで、押した物がその場所から無くなったら、少しの間、帯のボタンを止める（#333）。
+    // 先に受ける側: 待ちの間なら止める。そうでなければ、押した物・名前・場所を覚える
+    const bar = $("#liveBar");
+    bar.addEventListener("click", (e) => {
+      livePress.e = null;
+      if (!liveLand()) return;
+      if (e.timeStamp < livePress.free) { e.stopPropagation(); e.preventDefault(); return; }
+      const b = e.target.closest("button"); if (!b) return;
+      const r = b.getBoundingClientRect(), finger = e.detail > 0;   // 指でない押し（キーボードなど）は、ボタンの真ん中で見る
+      livePress.b = b; livePress.name = liveName(b); livePress.top = r.top; livePress.open = livePickOpen();
+      livePress.x = finger ? e.clientX : r.left + r.width / 2; livePress.y = finger ? e.clientY : r.top + r.height / 2;
+      livePress.e = e;
+    }, true);
+    // あとに受ける側: 処理が全部終わってから、同じ所に同じ物が残っているかを見る。残っていなければ待つ
+    bar.addEventListener("click", (e) => {
+      const p = livePress; if (p.e !== e || !(p.open || livePickOpen())) return;
+      const hit = document.elementFromPoint(p.x, p.y), b = hit && hit.closest("button");
+      if (!(b && (b === p.b || liveName(b) === p.name) && Math.abs(b.getBoundingClientRect().top - p.top) <= 1)) liveWait();
+    });
   };
 
   // 毎フレーム: 壁時計から試合時刻を進める（世界の作り直しはしない）
@@ -17216,8 +17271,10 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     const brk = R.live.atHalfBreak(liveState.session, App.match, Date.now());
     if (brk) {
       liveState.session = brk;
-      liveSave(); liveRenderBar();
-      liveLog(LIVE_BREAK[R.live.breakAt(brk, App.match, Date.now())]);
+      livePickKeep(() => {
+        liveSave(); liveRenderBar();
+        liveLog(LIVE_BREAK[R.live.breakAt(brk, App.match, Date.now())]);
+      });
     }
     const range = E.playedRange(App.match);
     // #197: PK 戦は試合が終わったあとの出来事なので、試合時刻は終端で止める。
@@ -17310,7 +17367,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
   // 開く入口は全部ここを通る（ボタン・?edit=1・取り込み・共有リンク・ライブを閉じたあと）。frame / hist = 続きから開く。
   // 返す値は、頼んだとおりになったか。ライブ中は開かず、訳を出す（#208）
   const setEditMode = (on, { frame = null, hist = null } = {}) => {
-    if (on && liveState.session) { liveRefuse("ライブ中は編集できません。「✕ 終了」で閉じると使えます"); return false; }
+    if (on && liveState.session) { liveRefuse("ライブ中は編集できません。ライブの帯の「✕ 終了」で閉じると使えます"); return false; }
     if (on) {
       setPlaying(false);
       App.editFrame = frame || E.editFrameAt(App.match, activeScenario(), App.t);

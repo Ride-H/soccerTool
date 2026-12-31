@@ -460,6 +460,17 @@ export const REQUIREMENTS = [
     ],
   },
   {
+    id: "UX-16", area: "ux", status: "held", issue: 333,
+    text: "横向きのスマホで、ライブの交代・時計合わせ・アディショナルタイムの欄が、開いた直後に送らずに押せる。縦とパソコンの並びと動きは替わらない（知らせの字だけ替わる）",
+    source: "issue#333",
+    checks: [
+      { kind: "test", file: "uimodes.test.mjs", name: "#333 横向きのライブ: 交代・時計合わせ・アディショナルタイムの欄は、開いた直後も、入る選手の段が出た直後も、見出し・番号・終わりのボタンを送らずに押せる" },
+      { kind: "test", file: "uimodes.test.mjs", name: "#333 横向きのライブ: 押した物がその場所から無くなったら、0.4 秒は帯のどのボタンも効かない。残っていれば待たない" },
+      { kind: "test", file: "uimodes.test.mjs", name: "#333 縦とパソコンのライブ: 帯の送りを 1 度も書かず、続けて押せる" },
+      { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
+    ],
+  },
+  {
     id: "LIVE-05", area: "ux", status: "held",
     text: "中継に合わせて時計を操作できる（開始・一時停止・再開・時刻合わせ）",
     source: "issue#180",
