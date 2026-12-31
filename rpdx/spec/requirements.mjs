@@ -461,24 +461,27 @@ export const REQUIREMENTS = [
     id: "OPS-03", area: "build", status: "held",
     text: "収録試合のリプレイが実時間で破綻しない（危険度・保持・助言が連続で NaN を出さない）",
     source: "指摘 2026-07-31",
-    checks: [{ kind: "tool", cmd: "rpdx/tools/replay-eval.mjs" }],
-    limit: "この道具は、新しい速度の違反を、分かっている物として通すことがある。人数は、エンジンの名簿と比べているので、名簿の誤りは見つからない（#247）",
+    checks: [
+      { kind: "tool", cmd: "rpdx/tools/replay-eval.mjs" },
+      { kind: "test", file: "replayeval.test.mjs", name: "CI がリプレイ評価を 1 回だけ、そのままのコマンドで動かす" },
+    ],
+    limit: "見るのは収録 4 試合だけ（仮定の試合とライブは見ない）。0.25 秒ごとに見るのは、選手とボールの座標の欠け・選手の場外・出場している番号と GK の人数・選手の速さ。"
+      + "危険度と助言は、もっと粗く 6 秒ごと（得点の前の危険度だけは、記録の 14 秒前から 1 秒あとまでを 1 秒ごと）。"
+      + "合否に入らず、出すだけの物は、保持（替わった回数）・計算の速さ（実時間の何倍か）・ボールの速さ・隊形の帯。"
+      + "刻みより短い飛び、入る途中の選手の場外と速さ、前後半などの替わり目の速さは見ない",
   },
 
   {
-    id: "OPS-04", area: "engine", status: "open", issue: [178, 247, 302],
+    id: "OPS-04", area: "engine", status: "open", issue: [178, 302],
     text: "交代・退場でスロットが割り当て直されても、ピッチに残る選手が瞬間移動しない",
-    gap: "交代か退場の前後で、ピッチに残る選手が一瞬だけ 10.0〜21.2m/s で動く所が、収録 4 試合に 16 組在る（交代 12・退場 4。速さは、試験の一覧 KNOWN_JUMPS に書いてある値）。"
-      + "検証手段の replay-eval は、新しい速度の違反を、分かっている物として通すことがある（#247）",
-    plan: [
-      { kind: "todo", what: "0.05 秒刻みで、交代と退場の前後に超過 0（一覧 KNOWN_JUMPS が空。#178・#302）" },
-      { kind: "todo", what: "replay-eval が、分かっている違反を試合・選手・時刻・速さの名指しで見分け、新しい違反で落ちる（#247）" },
-    ],
+    gap: "交代か退場の前後で、ピッチに残る選手が一瞬だけ 10.0〜21.2m/s で動く所が、収録 4 試合に 16 組在る（交代 12・退場 4。速さは、試験の一覧 KNOWN_JUMPS に書いてある値）。",
+    plan: { kind: "todo", what: "0.05 秒刻みで、交代と退場の前後に超過 0（一覧 KNOWN_JUMPS が空。#178・#302）" },
     source: "issue#173",
     checks: [
       { kind: "test", file: "outage.test.mjs", name: "退場後の交代はスロットのスワップだけ" },
       { kind: "test", file: "outage.test.mjs", name: "退場の瞬間もシェイプ切替のブレンドが効く" },
       { kind: "tool", cmd: "rpdx/tools/replay-eval.mjs" },
+      { kind: "test", file: "replayeval.test.mjs", name: "名指しに無い組は、速さに関わらず新しい違反" },
     ],
     note: "交代と退場は、時刻順に当てる（全部の交代を当ててから退場で並べ直すと、あとの交代が割り当てを引き直す）",
   },
@@ -488,10 +491,14 @@ export const REQUIREMENTS = [
     gap: "0.25 秒刻みで、分かっている超過が 2 件残る（最大 11.04m/s。開発版 2026-12-23）。0.05 秒刻みでは、収録 4 試合に 3,756 コマ在る（開発版 2026-12-22）。"
       + "ライブ・自作・もしもの試合の分は、PHY-01 の欄と同じ",
     source: "issue#178",
-    checks: [{ kind: "test", file: "property.test.mjs", name: "名簿変更の前後で位置が飛ばない" }],
+    checks: [
+      { kind: "test", file: "property.test.mjs", name: "名簿変更の前後で位置が飛ばない" },
+      { kind: "tool", cmd: "rpdx/tools/replay-eval.mjs" },
+    ],
     plan: SPEED_PLAN,
-    note: "いまの試験は、名簿が変わる時刻の前後 3 秒を 0.05 秒刻みで見て、残る超過が、分かっている 16 組（KNOWN_JUMPS）と過不足なく同じことを見ている。"
-      + "ほかの時刻の超過が増えても落ちない",
+    note: "property の試験は、名簿が変わる時刻の前後 3 秒を 0.05 秒刻みで見て、残る超過が、分かっている 16 組（KNOWN_JUMPS）と過不足なく同じことを見ている。"
+      + "ほかの時刻は、収録 4 試合の 0.25 秒刻みで見える超過だけを、リプレイ評価が見る（分かっている 2 件のほかが出たら落ちる）。"
+      + "0.05 秒刻みでだけ見える超過が、ほかの時刻で増えても落ちない",
   },
   {
     id: "OPS-06", area: "engine", status: "held",

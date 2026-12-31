@@ -39,6 +39,10 @@ jobs:
         run: node --test rpdx/test/*.test.mjs
       - name: Build single-file HTML
         run: node rpdx/build.mjs
+      # #247: 収録 4 試合を通して見る。新しい速度違反・番号の過不足・値の欠けが在れば失敗。既知の一覧は rpdx/spec/replay-known.mjs
+      - name: Replay evaluation (4 matches, 0.25s)
+        timeout-minutes: 10
+        run: node rpdx/tools/replay-eval.mjs --dt=0.25
       # 3 つのジョブが組み立てた物が同じことを、test-build が比べる。dist/ のファイルが増えたら、比べる物に足す
       - name: Record dist digest
         id: dist

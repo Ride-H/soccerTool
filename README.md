@@ -57,7 +57,7 @@ node rpdx/build.mjs                 # → dist/rpdx.html（配布用単一ファ
 node --test rpdx/test/*.test.mjs    # 全テスト（…品質ティア/滑らかさ守衛・視覚回帰契約・スキンドメッシュ骨格/ポーズ/造形・フットIK/スケーティング解消/注視・頂点AO・材質差別化・ポストプロセス・共有コアの部品/行列/歩容・UI 側 API・シナリオ編集の取り消し）
 bash rpdx/tools/coverage.sh         # カバレッジ門（ロジック層 行99%/分岐90%/関数98% 未満で失敗）
 node rpdx/tools/trace.mjs           # 要件↔検証手段の対応（docs/REQUIREMENTS.md・漏れと腐りを検出）
-node rpdx/tools/replay-eval.mjs     # リプレイ評価（全試合を時間軸で走査・新規の破綻で失敗）
+node rpdx/tools/replay-eval.mjs     # リプレイ評価（収録 4 試合を走査。位置と速さは 0.25 秒刻み、危険度と助言は 6 秒刻み。新しい速度違反や人数の誤りなどの破綻・既知の値より高い・直ったのに既知の一覧に残る、のどれかで失敗 — CI でも実行）
 node rpdx/tools/ui-probe.mjs        # 画面の実測（標的44px・重なり・文字11px・コントラストAA・横はみ出し・スマホの並びの指の送り）
 node rpdx/test/visual/smoke.mjs     # 視覚回帰スモーク（#153・要Chrome — CIでも実行）
 ```
@@ -615,7 +615,7 @@ rpdx/test/   テスト一式（engine / danger / data / subs / sim / lineup / ge
              pressing / golden / oracle / property / shape ほか）
 rpdx/tools/  batch.mjs（バッチ・シミュレーションCLI）/ bench.mjs（ベンチマーク）/
              shape-probe.mjs（チーム形状の妥当性計測 — `node rpdx/tools/shape-probe.mjs`）/
-             replay-eval.mjs（リプレイ評価）/ trace.mjs（要件と検証手段の対応）/ ui-probe.mjs（画面の実測）/
+             replay-eval.mjs（リプレイ評価）/ replay-judge.mjs（その合否の決め方）/ trace.mjs（要件と検証手段の対応）/ ui-probe.mjs（画面の実測）/
              sec-probe.mjs（外から来た文字の表示の試験）/ coverage.sh（カバレッジ門）
 docs/        MATCH_PACKS.md（試合追加手順書）/ REQUIREMENTS.md（要件と検証手段の対応表）/
              RESPONSIBLE_ANALYSIS.md（責任ある解析表現ガイドライン）
