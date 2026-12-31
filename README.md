@@ -62,6 +62,8 @@ node rpdx/tools/ui-probe.mjs        # 画面の実測（標的44px・重なり�
 node rpdx/test/visual/smoke.mjs     # 視覚回帰スモーク（#153・要Chrome — CIでも実行）
 ```
 
+**開発する人へ:** Chrome を動かす試験（`smoke.mjs`・`ui-probe.mjs`・`sec-probe.mjs`）は、Node に組み込みの WebSocket を使うので、**Node 22 以上**が要ります。カバレッジ門（`coverage.sh`）は、CI と同じ Node 22 の新しい版か、それより上で動かしてください。
+
 ## 検証済み実データ（2026-07-03 照合）
 
 出典: FIFA公式記録（Tactical Line-up / Full-time Match Report）→ Wikipedia転記・ESPN gameId 760487・BBC/Al Jazeera。
@@ -226,14 +228,14 @@ KIKEN = 100 × clamp( (.18 SDI + .15 CPR + .13 PLV + .22 OVL + .20 TPA + .12 TRV
 ## 視覚回帰ゲート（#153・VIS-08）
 
 描画（`render3d.mjs`）の破綻を CI で検知する**視覚スモーク** `rpdx/test/visual/smoke.mjs`。
-外部パッケージ不使用 — **Node 組込み WebSocket + CDP 生プロトコル**で Chrome（CI はランナー同梱）を駆動する。
+外部パッケージ不使用 — **Node 組込み WebSocket + CDP 生プロトコル**で Chrome（CI は版を固定した Chrome for Testing）を駆動する。
 
 - **決定論の土台**: 描画側乱数のシード化（ゲイト位相=選手キー由来・芝/観客テクスチャ=固定シード・
   `Math.random` 全廃を契約テストで走査）＋ 仮想時間駆動（rAF=16.6ms刻み）＋ ショットモード開始時の
   カメラ即時スナップ。同一URLの再実行でピクセル差 0.00〜0.02% を実測。
 - **存在チェック主・golden 補助**: 緑ピッチ/芝縞コントラスト/接地影（相対暗色ブロブ）/
-  背番号の描画寄与（トグルOFF起動との差分）をアサートし、golden 画像（3シナリオ: 俯瞰・放送・追従）
-  とは**許容差つき**（チャネル差>20 が 2.5% 以内）で比較 — ソフトウェアレンダラの環境差を吸収しつつ
+  背番号の描画寄与（トグルOFF起動との差分）をアサートし、golden 画像（4シナリオ: 俯瞰・放送・追従・影つき追従）
+  とは**許容差つき**（チャネル差>20 が 2.5% 以内・linux 以外は 5% 以内）で比較 — ソフトウェアレンダラの環境差を吸収しつつ
   メッシュ割れ級の大破綻を検知する。
 - **golden の更新は意図的な視覚変更の PR のみ**（`UPDATE_GOLDEN=1` で再生成・レビュー承認必須 —
   CONTRIBUTING 参照）。失敗時は CI が実画像（`out/`）をアーティファクトとして保存する。
@@ -484,11 +486,11 @@ validator 通過候補を生成し目的値で降順ランク）。**これは�
 ### 編集可能なテンプレート試合（実測なしの起点・#92）
 
 **HTML を開いた既定はこの「テンプレート試合」**（`RPDX.generic.templateMatch()`・`generic.createMatch` の薄い活用）。
-収録2試合（較正済み実データ・「ブラジル×日本」「アルゼンチン×エジプト」）は**試合スイッチャまたは `?match=<id>`** で選べる。
+収録試合（較正済み実データ。一覧は、下の「別の試合で使う」の表）は、**試合スイッチャまたは `?match=<id>`** で選べる。
 テンプレの既定は**チームA／チームB**（選手名 `プレイヤーA1..`／`プレイヤーB1..`）で、**収録試合と同一 API**（エンジン・危険度・交代・編集・JSON 往復）で完全動作し、
 そこから能力値・名前・**背番号**・配置を編集して自チーム構成へ寄せられる。
 **正直な表示**: テンプレ（および任意のカスタム試合）は `meta.calibrated === false` で、UI に**「未較正・汎用推定」バッジ**を表示する（出ない所は、PK 戦の全画面・スマホを横向きにした「編集」の間・スマホの横向きではない小さい窓〔幅 900px 以下で高さ 460px 以下〕だけ。引き出しや窓を開いている間は、その後ろに入る）
-（危険度・支配率は較正済みの実試合値ではない）。**テンプレはレジストリに常時登録せずオンデマンド生成**するため、収録2試合の golden／テストは不変。
+（危険度・支配率は較正済みの実試合値ではない）。**テンプレはレジストリに常時登録せずオンデマンド生成**するため、収録試合の golden／テストは不変。
 
 **左リストからの背番号・名前編集（#92b・未較正試合のみ）**: ロスター行の ✎ から**背番号と名前を直接編集**できる（`RPDX.generic.editEntry`）。
 背番号は選手の識別キーのため、変更時は **XI 割当・主将順・交代・能力値/名前の上書き参照を一括で再マップ**し、重複/範囲（1〜99）を検証する。
@@ -513,7 +515,7 @@ validator 通過候補を生成し目的値で降順ランク）。**これは�
 ## 外的失点の注入と巻き返しビルダー（#80）
 
 **危険度に依存しない仮説ゴール**（誤審PK・オフサイド見逃し・デフレクション・GKミス・セットピース混戦・オウンゴール）を
-what-if として注入できる（`scenario.shockGoals`・交代パネルの「外的失点（仮定）」フォーム・チーム毎2件まで）。
+what-if として注入できる（`scenario.shockGoals`・交代パネルの「外的失点（仮定）」フォーム・手動の追加点と合わせてチーム毎5件まで）。
 - **責任ある表現（不可侵）**: これは仮説であり、**実試合・実審判にその事象があったという断定ではない**
   （収録記録は不変・得点者個人は特定しない=no:null）。UI・イベントに「仮定」を常時明示。
 - PSY への接続: 理不尽な失点ほどモメンタム/覚醒のスイングが大きい（kind別重み・テスト固定）。
@@ -550,18 +552,20 @@ what-if として注入できる（`scenario.shockGoals`・交代パネルの「
 | 交代ビルダー | ピッチ上→OUT・ベンチ→IN を自動セット → 分指定 → 追加。AI提案は全て規則検証済み |
 | タイムライン | ドラッグで頭出し・イベントピン・実試合 vs シナリオ破線比較 |
 
-URLパラメータ: `?match=wc2026-r16-arg-egy&t=3510&cam=tactical&zone=JPN&field=particles&play=0&sel=BRA:5&demo=blitz`
-（試合切替 / 頭出し / カメラ / ゾーン視点 / 危険場モード / 停止 / 選手選択 / シナリオデモ`sim`|`blitz`）
+URLパラメータ: `?match=wc2026-r32-bra-jpn&t=3510&cam=tactical&zone=JPN&field=particles&play=0&sel=BRA:5&demo=blitz`
+（試合切替 / 頭出し / カメラ / ゾーン視点 / 危険場モード / 停止 / 選手選択 / シナリオデモ`sim`|`blitz`。**デモは `match=wc2026-r32-bra-jpn`（ブラジル–日本）のときだけ使えます**）
 
 ## 別の試合で使う — マッチパック（検証済み実データ）とカスタム試合
 
 **マッチパック（実データ）**: `rpdx/src/data_match*.mjs` を置くだけでビルドに自動同梱され、
-ヘッダのセレクタ / `?match=<試合ID>` で切替できます。収録済み:
+表示の帯の試合セレクタ（スマホでは ⚙ で開く） / `?match=<試合ID>` で切替できます。収録済み:
 
 | 試合ID | 試合 | 出典 |
 |---|---|---|
-| `wc2026-r32-bra-jpn`（既定） | R32 ブラジル 2-1 日本 | FIFA公式記録・ESPN 760487 ほか |
+| `wc2026-r32-bra-jpn` | R32 ブラジル 2-1 日本 | FIFA公式記録・ESPN 760487 ほか |
 | `wc2026-r16-arg-egy` | R16 アルゼンチン 3-2 エジプト（2点差逆転） | FIFA公式記録・ESPN 760509 ほか |
+| `wc2026-sf-fra-esp` | 準決勝 フランス 0-2 スペイン | ESPN 760514・FIFA 400021541（結果・会場・主審）ほか |
+| `wc2026-final-esp-arg` | 決勝 スペイン 1-0 アルゼンチン（延長） | ESPN 760517・Wikipedia ほか |
 
 **新しい試合・チーム・選手の追加手順は [docs/MATCH_PACKS.md](docs/MATCH_PACKS.md)**
 （事実データの複数ソース照合 → パック作成 → アンカー設計 → 較正 → テスト → ヘッドレス確認）。
@@ -588,18 +592,26 @@ Worker不可・無応答2.5秒で従来のチャンク計算へ自動フォー�
 ## 構成
 
 ```
-rpdx/src/    noise / formations / data_match*(検証済データ×2) / engine / danger / subs / sim /
-             psy / duel / physio / filter / uq / tactics / opponent / scenlib / policy / layers / generic
-rpdx/app/    render3d(自作WebGL2・人型/粒子/半透明) / ui / app.css / index.template.html
+rpdx/src/    version / noise / inputs / formations /
+             data_match / data_match_argegy / data_match_espfra / data_match_esparg（検証済みデータ）/
+             engine / danger / subs / sim / psy / duel / physio / filter / uq / tactics / opponent /
+             scenlib / policy / layers / generic / live
+rpdx/app/    render3d（自作WebGL2・人型/粒子/半透明）/ character（選手の骨格・形・歩容）/ quality（品質ティア）/
+             markup（画面に書く文字の無害化）/ ui / app.css / index.template.html
+rpdx/spec/   requirements（要件の一覧）/ replay-known（リプレイ評価で分かっている破綻の一覧）
 rpdx/test/   テスト一式（engine / danger / data / subs / sim / lineup / generic / psy / packs /
              argegy / esparg / binding / insight / chain / realism / modules / ballphysics / gk / offsideline /
              pressing / golden / oracle / property / shape ほか）
-rpdx/tools/  batch.mjs（バッチ・シミュレーションCLI）/ bench.mjs（ベンチマーク）/ shape-probe.mjs（チーム形状の妥当性計測 — `node rpdx/tools/shape-probe.mjs`）
-docs/        MATCH_PACKS.md（試合追加手順書）/ RESPONSIBLE_ANALYSIS.md（責任ある解析表現ガイドライン）
+rpdx/tools/  batch.mjs（バッチ・シミュレーションCLI）/ bench.mjs（ベンチマーク）/
+             shape-probe.mjs（チーム形状の妥当性計測 — `node rpdx/tools/shape-probe.mjs`）/
+             replay-eval.mjs（リプレイ評価）/ trace.mjs（要件と検証手段の対応）/ ui-probe.mjs（画面の実測）/
+             sec-probe.mjs（外から来た文字の表示の試験）/ coverage.sh（カバレッジ門）
+docs/        MATCH_PACKS.md（試合追加手順書）/ REQUIREMENTS.md（要件と検証手段の対応表）/
+             RESPONSIBLE_ANALYSIS.md（責任ある解析表現ガイドライン）
 dist/        rpdx.html（配布用単一ファイル・ビルド生成物）
 ```
 
-すべて `globalThis.RPDX` 名前空間方式（import/export不使用）で、`build.mjs` が連結して単一HTMLに焼き込みます。
+`rpdx/src` と `rpdx/app` は `globalThis.RPDX` 名前空間方式（import/export不使用）で、`build.mjs` が連結して単一HTMLに焼き込みます。
 
 ## ライセンス / データについて
 
