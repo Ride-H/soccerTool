@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { MATCHES } from "./load.mjs";
+import { RPDX, MATCHES } from "./load.mjs";
 import { here, L, G, E, S, SCN, UI, wall, tick, LIVE_LS, SCEN_LS, boot, col, BRA, ARG, FIN, customCfg, custom, recorded, inPk, pickTeam, kick, choose, who } from "./uibench.mjs";
 
 /* ------------------------------ 確かめ（ui.mjs の文を受け取り、合わない所の一覧を返す） ------------------------------ */
@@ -397,7 +397,7 @@ Object.assign(CHECKS, {
     // 検証で断られる形（実際の退場が在るチームの、別の選手）: 2 回押しても同じ訳で、欄も書きかけも残る
     const c = recorded(src, { id: FIN }); c.App.t = 1500; openEdit(c, "ARG", 10); type(c, "#edName", "書きかけ"); const outs = () => JSON.stringify((c.App.scenario ?? E.actualScenario(c.App.match)).outages), before = outs();
     for (const nth of [1, 2]) { if (!c.$("#edDismiss")) { K.ok(false, `断られる退場・${nth} 回目: ボタンが無い`); break; } c.press("#edDismiss"); const said = c.toasts(); K.ok(said.length === 1 && said[0].includes("1件まで"), `断られる退場・${nth} 回目の訳: ${said}`);
-      K.eq([c.shown("#inspEditForm"), c.$("#edName")?.value, outs(), c.App.scenarios.length], [true, "書きかけ", before, 1], `断られる退場・${nth} 回目: 欄・書きかけ・退場の数`); }
+      K.eq([c.shown("#inspEditForm"), c.$("#edName")?.value, outs(), c.App.scenarios.length], [true, "書きかけ", before, 0], `断られる退場・${nth} 回目: 欄・書きかけ・退場の数`); }
     return K.bad;
   },
   // 16 ふつうの使い方
@@ -904,6 +904,101 @@ Object.assign(CHECKS, {
   },
 });
 
+/* ---- #303 計算のしかた（pace反映／幾何のみ）を替えたあとの、仮定の結果 ---- */
+// 曲線の答えを待たせて動かす。終わりに、計算のしかたを必ず pace反映 へ戻す（ほかの試験と、同じ計算の部品を使うため）
+const toPace = () => RPDX.danger.setGeomOnly(false), inPace = (run) => (src) => { const K = col(); try { run(K, src); } finally { toPace(); } return K.bad; };
+const give = (b, ok = () => true) => { const i = b.curves.findIndex(ok); assert.ok(i >= 0, "届ける答えが在る"); b.curves.splice(i, 1)[0](); };
+const giveAll = (b) => { while (b.curves.length) give(b); };
+const asks = (b, label) => b.curves.filter((x) => x.label === label && x.pre).length;   // その仮定の、結果を決める曲線を頼んだ数
+const body = (b) => b.text("#outcomeBody"), WAIT = "再計算中", simChip = (b) => b.text("#simChip") + (b.$("#simChip").style.padding ? "（詰）" : "");   // （詰）= 余白を詰めた。「SIM…」の間だけ詰め、得点板の幅を替えない
+const list303 = (b) => b.all("#recoveryBox .suggestion").length;
+// 仮定 2 つ。どちらも実試合と中身が違う（同じだと、実試合の曲線の控えが使われ、待つ形にならない）。甲は、交代の枠が残っている（提案が出る）
+const twoSc = (src) => {
+  const b = recorded(src), m = b.App.match, [x, y] = m.teamOrder;
+  b.App.t = 1500;
+  for (const [label, T] of [["甲", x], ["乙", y]]) {
+    const sc = S.fromActual(m, label); if (label === "甲") sc.subs[T] = [];
+    const r = S.withFormation(m, sc, T, 0, "532"); assert.ok(r.validation.ok); r.scenario.label = label; b.App.scenario = null; b.p.refreshScenario(r.scenario);
+  }
+  b.press(b.all("#rosterTabs button")[0]); b.chip("甲"); b.toasts();
+  return b;
+};
+Object.assign(CHECKS, {
+  // 条件 8 の乙・16・20
+  mode: inPace((K, src) => {
+    let b = twoSc(src);
+    K.eq([!!b.$("#btnRecovery"), simChip(b)], [true, "SIM"], "替える前: 結果が出ている");
+    b.press("#btnAdvise"); K.ok(b.all("#suggestions [data-adv]").length > 0, "替える前: 交代の提案が 1 つ以上在る");
+    b.curves = []; b.press("#coreGeom");
+    K.ok(b.curves.length > 0, "曲線を待っている");
+    K.eq([body(b).includes(WAIT), !!b.$("#btnRecovery"), simChip(b)], [true, false, "SIM…（詰）"], "替えた直後: 前の結果が消え、計算中と出る");
+    K.eq(b.all("#suggestions .suggestion").length, 0, "替えた直後: 交代の提案が消える");
+    giveAll(b); K.eq([body(b).includes(WAIT), !!b.$("#btnRecovery"), simChip(b)], [false, true, "SIM"], "答えが届いたら、新しい結果が出る");
+    b.chip("乙"); K.eq([asks(b, "乙"), body(b).includes(WAIT), !!b.$("#btnRecovery"), simChip(b)], [1, true, false, "SIM…（詰）"], "選んでいなかった札: 計算し直す間");
+    giveAll(b); K.eq([!!b.$("#btnRecovery"), simChip(b)], [true, "SIM"], "選んでいなかった札: 終わったあと");
+    // 「実試合」のまま出した提案も消える。66 分 = 実試合の交代と同じ窓（ほかの分では、窓の数が足りず、提案が出ない）
+    toPace();
+    b = recorded(src); b.press(b.all("#rosterTabs button")[0]); b.App.t = S.minuteToT(b.App.match, 66); b.press("#btnAdvise");
+    K.eq([b.App.scenario, b.all("#suggestions [data-adv]").length > 0], [null, true], "「実試合」のまま、交代の提案が 1 つ以上在る");
+    b.curves = []; b.press("#coreGeom"); K.eq(b.all("#suggestions .suggestion").length, 0, "「実試合」のまま替えた直後: 交代の提案が消える"); giveAll(b);
+    // 計算のしかたを替えずにライブを閉じた道は、結果が在るまま計算し直す。得点板は仮定の点なので「SIM」
+    toPace();
+    b = twoSc(src); b.press("#btnLive"); b.curves = []; b.press("#liveExit");
+    K.eq([body(b).includes(WAIT), !!b.App.scenario.outcome, simChip(b)], [true, true, "SIM"], "替えずにライブを閉じた直後");
+    giveAll(b); K.eq([body(b).includes(WAIT), simChip(b)], [false, "SIM"], "替えずにライブを閉じ、終わったあと");
+  }),
+  // 条件 10 ライブの間に替える
+  liveMode: inPace((K, src) => {
+    for (const back of [false, true]) {
+      toPace();
+      const what = back ? "替えて戻してから閉じる" : "替えて閉じる", b = twoSc(src), [one, two] = b.App.scenarios, was = [one.outcome, two.outcome];
+      b.press("#btnLive"); b.press("#coreGeom"); if (back) b.press("#corePace");
+      b.curves = []; b.press("#liveExit");
+      K.ok(b.App.scenario === one && b.App.scenarios[1] === two, `${what}: 仮定が戻る`);
+      K.eq([asks(b, "甲") + b.curves.filter((x) => x.label === "甲" && !x.pre).length, asks(b, "甲"), body(b).includes(WAIT)], [1, back ? 0 : 1, true], `${what}: 選んでいた仮定は、閉じたときに計算し直す`);
+      giveAll(b); K.ok(one.outcome && one.outcome !== was[0] && !body(b).includes(WAIT), `${what}: 選んでいた仮定に、新しい結果が付く`);
+      b.chip("乙");
+      K.eq([asks(b, "乙"), body(b).includes(WAIT)], back ? [0, false] : [1, true], `${what}: 選んでいなかった札の計算`);
+      giveAll(b); K.eq([!!two.outcome, two.outcome === was[1]], [true, back], `${what}: 選んでいなかった札の結果`);
+    }
+  }),
+  // 条件 15 「巻き返し案」
+  recovery: inPace((K, src) => {
+    let b = twoSc(src); b.press("#btnRecovery"); b.toasts();
+    K.eq([b.plans, list303(b)], [1, 1], "替えなければ、一覧が出る");
+    for (const [what, go] of [["計算のしかた", (x) => { x.curves = []; x.press("#coreGeom"); }], ["計算のしかた（答えも届く）", (x) => x.press("#coreGeom")], ["札", (x) => x.chip("乙")], ["実試合の札", (x) => x.chip("実試合")]]) {
+      toPace();
+      b = twoSc(src); b.press("#btnRecovery"); go(b);
+      const before = b.$("#outcomeBody").outer; let err = null; try { b.toasts(); } catch (e) { err = e.message; }
+      K.eq([err, b.plans, list303(b), b.$("#outcomeBody").outer === before], [null, 0, 0, true], `30 ミリ秒の前に、${what}を替えた`);
+    }
+    // 実試合の線より先に、仮定の結果が出たあと。setCore の続きで、開いた一覧が消えない
+    toPace();
+    b = twoSc(src); b.curves = []; b.press("#coreGeom"); b.chip("甲");
+    give(b, (x) => x.label === "甲" && x.pre); b.press("#btnRecovery"); b.toasts(); K.eq(list303(b), 1, "一覧が開く");
+    K.ok(b.curves.some((x) => x.label === "実試合"), "実試合の線は、まだ届いていない");
+    giveAll(b); K.eq([list303(b), asks(b, "甲")], [1, 0], "実試合の線が届いても、一覧が残る");
+  }),
+  // 条件 18 の乙 「実試合」のまま断られる交代と、続けて合格する交代
+  refused: inPace((K, src) => {
+    const b = recorded(src), m = b.App.match, MIN = 66 /* 実試合の交代と同じ窓。ほかの分では、窓の数が足りず、合格する組が無い */, can = (T, o, i) => S.withSub(m, S.fromActual(m, "x"), T, { t: S.minuteToT(m, MIN), out: o.no, in: i.no }).validation;
+    // 交代の決まりで断られる組（理由が 1 つ）と、合格する組を、実試合の名簿から探す
+    const pairs = m.teamOrder.flatMap((T) => m.teams[T].squad.flatMap((o) => m.teams[T].squad.filter((i) => i !== o).map((i) => ({ T, o, i, v: can(T, o, i) })))), no = pairs.find((x) => x.v.errors.length === 1), yes = pairs.find((x) => x.v.ok);
+    K.ok(no && yes, "断られる組と、合格する組が在る"); if (!no || !yes) return;
+    const sub = ({ T, o, i }) => { b.App.pickOut = { team: T, no: o.no, ja: o.ja }; b.App.pickIn = { team: T, no: i.no, ja: i.ja }; b.$("#subMin").value = String(MIN); b.press("#subApply"); };
+    const chips = b.$("#scenarioChips").outer; b.toasts(); b.curves = [];
+    sub(no);
+    K.eq([b.text("#subErrors").split("⚠").length - 1, b.toasts(), b.App.scenario, b.App.scenarios.length, b.$("#scenarioChips").outer === chips, b.curves.length], [1, [], null, 0, true, 0], `断られる交代: ${b.text("#subErrors")}`);
+    sub(yes);
+    K.eq([b.text("#subErrors"), b.App.scenarios.length, b.App.scenario && b.App.scenario === b.App.scenarios[0], b.App.scenario?.label, asks(b, "シナリオ 1")], ["", 1, true, "シナリオ 1", 1], "続けて合格する交代");
+    giveAll(b); K.ok(!!b.App.scenario?.outcome, "結果が付く");
+  }),
+});
+
+test("#303 計算のしかたを替えると、前の結果と交代の提案がすぐ消えて「SIM…」になり、計算が終わると新しい結果が出る", () => { assert.deepEqual(CHECKS.mode(UI), []); });
+test("#303 ライブの間に計算のしかたを替えても、閉じたあと、どの仮定の結果も、いまの計算のしかたの物になる", () => { assert.deepEqual(CHECKS.liveMode(UI), []); });
+test("#303 「巻き返し案」: 計算の前に札か計算のしかたを替えたら、何も書かない。開いた一覧は、あとから届く線で消えない", () => { assert.deepEqual(CHECKS.recovery(UI), []); });
+test("#303 「実試合」のまま断られた交代は、仮定を残さない。続けて合格した交代で、仮定がちょうど 1 つできる", () => { assert.deepEqual(CHECKS.refused(UI), []); });
 test("#278 モデルと試合情報の説明: 試合を替えるとその試合の文になり、自作とライブには収録の文が出ない", () => { assert.deepEqual(CHECKS.words(UI), []); });
 test("#208 ライブ: 開いて得点を入れて閉じると、開く前の試合・時刻・仮定・名簿の札・目線・画角に、画面ごと戻る", () => { assert.deepEqual(CHECKS.back(UI), []); });
 test("#208 ライブ: 編集の途中で開くと編集は閉じ、閉じると、動かした位置と「元に戻す」が続きに戻る", () => { assert.deepEqual(CHECKS.edit(UI), []); });

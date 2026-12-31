@@ -43,6 +43,8 @@
     // シナリオの中には持たせない — 中身を足すと、計算の控えの鍵が変わる
     shownScore: new WeakMap(),
     computing: null,   // いま結果を計算している仮定（#216）。終わるまで、選手の欄の代謝は「…」で待つ
+    computingGeom: null,   // その計算の、計算のしかた（true = 幾何のみ・#303）
+    outcomeGeom: new WeakMap(),   // 仮定 → 結果を付けたときの計算のしかた（#303）。これも、シナリオの中には持たせない
     t: 0, playing: false, speed: 12,
     options: {
       labels: true, trails: true, includeGK: false,
@@ -118,13 +120,8 @@
   /* --------------------------- シナリオ管理 --------------------------- */
   const activeScenario = () => App.scenario || E.actualScenario(App.match);
   const isSim = () => App.scenario && !App.scenario.actual;
-  const forkIfActual = () => {
-    if (isSim()) return App.scenario;
-    const sc = S.fromActual(App.match, `シナリオ ${App.scenarios.length + 1}`);
-    App.scenarios.push(sc);
-    App.scenario = sc;
-    return sc;
-  };
+  // 作って返すだけ。一覧に足して選ぶのは、確かめに合格したあとの replaceScenario（断られた操作が、空の仮定を残さない・#303）
+  const forkIfActual = () => (isSim() ? App.scenario : S.fromActual(App.match, `シナリオ ${App.scenarios.length + 1}`));
   // 選んでいるシナリオを、新しい物体に置き換える（並びの位置と、前に知らせた点数を引き継ぐ）。
   // 使っているシナリオの中身は書き換えない — 計算の控えは、奥のほうへの書き込みに気づけない（#216）。
   // 編集は const next = S.fork(…) で写してから next に書き、ここか refreshScenario で置き換える。
@@ -141,27 +138,42 @@
     buildScenarioChips(); buildSubList(); buildRoster(); drawEditor();
     computeOutcome(nextSc);
   };
+  // 結果が使えるか = 在って、いまの計算のしかたで付けた物（#303）。計算し直すかは、結果の有無だけで決めず、ここで見る
+  const outcomeReady = (sc) => !!sc.outcome && App.outcomeGeom.get(sc) === D.isGeomOnly();
+  const dropOutcome = (sc) => { sc.outcome = null; };   // 空にするのは、ここだけ（直下の項目なので、計算の控えの鍵が気づく）
   const computeOutcome = (sc) => {
+    const geom = D.isGeomOnly(), had = outcomeReady(sc);
+    if (!had) dropOutcome(sc);   // 前の計算のしかたの結果を、計算中に出さない
     renderOutcome("計算中");
-    App.computing = sc;   // 曲線が控えにあると下の計算はその場で終わるので、頼む前に付ける
+    App.computing = sc; App.computingGeom = geom;   // 曲線が控えにあると下の計算はその場で終わるので、頼む前に付ける
     // 1) 正準曲線（GK除外20人）で結果を確定 → 2) 表示曲線を再計算
     ensureCurveFor(sc, { includeGK: false }, () => {
-      if (App.computing === sc) App.computing = null;   // 結果を付けずに戻るときも外す。次の計算の印は外さない
+      if (App.computing === sc && App.computingGeom === geom) App.computing = null;   // 結果を付けずに戻るときも外す。次の計算の印は外さない
       if (App.scenario !== sc) return;
-      const oc = SIM.attach(App.match, sc, { includeGK: false });
-      renderOutcome();
-      // 前に計算が終わったときの、この仮定の点数（初めてなら実試合の点数）と違うときだけ知らせる。
-      // 名前だけの編集のように、点数が同じなら出さない（#216）
-      const [a, b] = teamOrder();
-      const was = oc && (App.shownScore.get(sc) || oc.actualScore);
-      if (oc) App.shownScore.set(sc, oc.score);
-      if (oc && (oc.score[a] !== was[a] || oc.score[b] !== was[b])) {
-        toast(`結果が変化 — ${App.match.teams[a].name} ${oc.score[a]}–${oc.score[b]} ${App.match.teams[b].name}（実試合 ${oc.actualScore[a]}–${oc.actualScore[b]}）`, "gold");
+      if (geom !== D.isGeomOnly()) { resumeOutcome(sc); return; }   // 途中で計算のしかたが替わった。付けずに、いまのしかたで計算し直す
+      if (had || !outcomeReady(sc)) {   // 同じ答えが 2 つ来たら、付け直さない
+        const oc = SIM.attach(App.match, sc, { includeGK: false });
+        App.outcomeGeom.set(sc, geom);
+        renderOutcome();
+        // 前に計算が終わったときの、この仮定の点数（初めてなら実試合の点数）と違うときだけ知らせる。
+        // 名前だけの編集のように、点数が同じなら出さない（#216）
+        const [a, b] = teamOrder();
+        const was = oc && (App.shownScore.get(sc) || oc.actualScore);
+        if (oc) App.shownScore.set(sc, oc.score);
+        if (oc && (oc.score[a] !== was[a] || oc.score[b] !== was[b])) {
+          toast(`結果が変化 — ${App.match.teams[a].name} ${oc.score[a]}–${oc.score[b]} ${App.match.teams[b].name}（実試合 ${oc.actualScore[a]}–${oc.actualScore[b]}）`, "gold");
+        }
       }
       // outcome付与後の世界の正準曲線（PSYレイヤーが参照）+ 表示曲線
       ensureCurveFor(sc, { includeGK: false }, () => {});
       ensureCurveFor(sc, { includeGK: App.options.includeGK }, () => {});
     });
+  };
+  // 計算のしかたを替えたあとの続き（#303）。もう同じ計算を頼んでいれば、頼まない。
+  // 札は、ここを通さず、いつも頼み直す（計算が倒れて答えが来なくても、押し直せば抜けられるように）
+  const resumeOutcome = (sc) => {
+    if (outcomeReady(sc)) ensureCurveFor(sc, { includeGK: App.options.includeGK }, () => {});   // 結果の欄は描き直さない（開いた一覧が消えるため）
+    else if (App.computing !== sc || App.computingGeom !== D.isGeomOnly()) computeOutcome(sc);
   };
 
   /* ----------------------------- 曲線計算 ----------------------------- */
@@ -234,13 +246,14 @@ self.onmessage = (e) => {
     if (curveStore.has(key)) { cb && cb(); return; }
     // 始めの試合と始めの写しで最後まで計算し、始めの鍵で控える（#216）。計算役の答えを待つ間に
     // 結果が付いたり、試合が差し替わったりしても、別の世界の曲線をこの鍵に入れない。
-    const match = App.match, sc = { ...scenario };
+    // 計算のしかたも、鍵と同じ、頼んだときの物を渡す（待つ間に替わっても、別のしかたの曲線をこの鍵に入れない・#304）
+    const match = App.match, sc = { ...scenario }, geom = D.isGeomOnly();
     const finish = (pts) => {
       curveStore.set(key, pts);
       $("#curveStatus").textContent = "";
       cb && cb();
     };
-    const fallback = () => D.curveAsync(match, sc, { step: 8, includeGK: opts.includeGK },
+    const fallback = () => D.curveAsync(match, sc, { step: 8, includeGK: opts.includeGK, geomOnly: geom },
       (p) => { $("#curveStatus").textContent = `D²曲線 ${Math.round(p * 100)}%`; },
       finish);
     $("#curveStatus").textContent = "D²曲線 計算中…";
@@ -926,8 +939,11 @@ self.onmessage = (e) => {
         closeInspEdit();
         App.scenario = sc;
         buildScenarioChips(); buildSubList(); buildRoster(); drawEditor();
-        if (!sc.outcome) computeOutcome(sc);
-        else { ensureCurveFor(sc, { includeGK: App.options.includeGK }, () => {}); renderOutcome(); }
+        if (!outcomeReady(sc)) computeOutcome(sc);
+        else {
+          if (App.computing === sc) App.computing = null;   // 答えが来なかった計算の印を外す（残ると、代謝が「…」のまま・#303）
+          ensureCurveFor(sc, { includeGK: App.options.includeGK }, () => {}); renderOutcome();
+        }
       }, true, sc);
     }
     $("#simChip").style.display = isSim() ? "" : "none";
@@ -1009,6 +1025,8 @@ self.onmessage = (e) => {
     panel.style.display = "";
     const body = $("#outcomeBody");
     const oc = App.scenario.outcome;
+    $("#simChip").textContent = oc ? "SIM" : "SIM…";   // 結果が無い間、得点板は実試合の点（#303）
+    $("#simChip").style.padding = oc ? "" : "2px calc(9px - .52em)";   // 「…」の分だけ余白を詰め、得点板の幅を替えない（#303）
     if (busy || !oc) {
       putMarkup(body, markup`<div class="hint">危険度曲線から結果を再計算中…</div>`, "outbusy");
       return;
@@ -1052,9 +1070,11 @@ self.onmessage = (e) => {
     const rbtn = $("#btnRecovery");
     if (rbtn) rbtn.onclick = () => {
       rbtn.disabled = true; rbtn.textContent = "計算中…";
+      const sc = App.scenario, geom = D.isGeomOnly();
       setTimeout(() => {
-        const res = globalThis.RPDX.scenlib.recoveryPlans(App.match, App.scenario);
         const box = $("#recoveryBox");
+        if (!box || App.scenario !== sc || D.isGeomOnly() !== geom) return;   // 待つ間に、札か計算のしかたが替わった（#303）
+        const res = globalThis.RPDX.scenlib.recoveryPlans(App.match, App.scenario);
         if (!res.trailer || !res.plans.length) { putMarkup(box, markup`<div class="hint">有効な巻き返し候補がありません</div>`, "recnone"); rbtn.style.display = "none"; return; }
         const [ta, tb] = teamOrder();
         putMarkup(box, markup`${res.plans.map((pl, i) => markup`
@@ -1459,7 +1479,7 @@ self.onmessage = (e) => {
     // 世界か選手が変わったときだけ計算し直す。実試合は null で引く（E.actualScenario は呼ぶたびに新しい物体になる）
     const putMet = (met, spr) => { $("#inspMet").textContent = met; $("#inspSpr").textContent = spr; };
     const metKey = () => App.selected && `${E.cacheKey(App.match, isSim() ? App.scenario : null)}|${App.selected.team}|${App.selected.no}`;
-    if (App.computing && App.computing === App.scenario) { metAsked = null; putMet("…", "…"); return; }   // 結果が付く前の世界では計算しない
+    if ((App.computing && App.computing === App.scenario) || (isSim() && !outcomeReady(App.scenario))) { metAsked = null; putMet("…", "…"); return; }   // 結果が付く前の世界では計算しない
     const key = metKey();
     if (key === metAsked || !$("#inspector").classList.contains("open")) return;
     metAsked = key;   // 控えにあると答えはその場で返るので、頼む前に覚える
@@ -2003,7 +2023,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       空間支配のガウス核は既定で σ = 5.5 + pace/100×3（paceは<b>モデル推定能力値</b>）。
       「幾何のみ（等能力）」に替えると、この半径だけが全員同じ（σ=7.0）になり、能力値の「速度」が半径に効かなくなります。
       選手の疲れや、交代のおすすめなど、ほかの計算には能力値が残ります。切替は算定モジュールのパネルです。
-      替えると、この半径を使う危険度と、そこから決まる PSY・選んでいるシナリオの結果も計算し直します。
+      替えると、この半径を使う危険度と、そこから決まる PSY・シナリオの結果も計算し直します（選んでいないシナリオは、選んだときに）。
       <h4>保持シーケンス蓄積 / 意思決定負荷（推定）</h4>
       TPA（32秒減衰）より長い「攻撃の流れ」を見るため、同一チーム連続保持の危険度積分
       （pt·分）を表示します。保持者の意思決定負荷は 開通レーン数 × 最近接プレッサー距離 ×
@@ -3702,11 +3722,13 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     D.setGeomOnly(geom);                  // danger内部キャッシュは自動クリア
     PSY.clearCaches();
     curveStore.clear();
+    if (isSim()) { dropOutcome(App.scenario); renderOutcome(); }   // 前の計算のしかたの点と動きを、すぐ外す（#303）
+    renderSuggestions(null);   // 前の計算のしかたで並べた「交代の提案」も消す
     $("#corePace").classList.toggle("on", !geom);
     $("#coreGeom").classList.toggle("on", geom);
     ensureCurveFor(E.actualScenario(App.match), { includeGK: false }, () => {
       ensureCurveFor(E.actualScenario(App.match), { includeGK: App.options.includeGK }, () => {});
-      if (isSim()) computeOutcome(App.scenario);
+      if (isSim()) resumeOutcome(App.scenario);
     });
     toast(geom ? "支配核: 半径だけ全員同じ（ほかの計算は能力値のまま）" : "支配核: pace反映（モデル推定属性）", "gold");
   };
