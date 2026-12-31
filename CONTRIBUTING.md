@@ -45,7 +45,8 @@ gh pr create --base main --head dev
 
 - **依存ゼロ**: 追加の npm パッケージ・外部 CDN・外部フォント/画像を持ち込まない。
 - **決定論**: 位置・危険度・PSY 等はすべて時刻 `t` の純関数（同じ入力→同じ出力）。
-- **速度上限 ≤ 9.9 m/s** を構成的に維持する（`node --test` が検証）。
+- **速度上限 ≤ 9.9 m/s** を目標に作り、超える所を増やさない。`node --test` が見るのは決まった時刻と場面だけで、
+  合格しても、上限を守った証拠にはならない（いま超えている所は [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) の PHY-01）。
 - **事実とモデルの区別**: 記録データとモデル推定は明確に分離して表示する
   （[docs/RESPONSIBLE_ANALYSIS.md](docs/RESPONSIBLE_ANALYSIS.md)）。
 - **テスト緑**: `node --test rpdx/test/*.test.mjs` が全通過すること。

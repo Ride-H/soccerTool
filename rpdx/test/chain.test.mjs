@@ -60,13 +60,13 @@ for (const m of Object.values(MATCHES)) {
     assert.ok(thAll > 0 && lineReach / thAll > 0.9, `タッチライン到達 ${lineReach}/${thAll}`);
   });
 
-  test(`chain[${id}]: 支配率較正がチェーン刷新後も維持（±4%）`, () => {
+  test(`chain[${id}]: 支配率較正がチェーン刷新後も維持（±3 ポイント）`, () => {
     const st = E.possessionStats(m, sc(), E.playedRange(m).t1);
     const plus = m.possessionPlus;
     // stats表の実測値（"69%"等）と照合
     const row = (m.stats || []).find(s => s.key === "ボール支配率");
     const target = parseInt(String(row[plus]), 10) / 100;
-    assert.ok(Math.abs(st[plus] - target) < 0.04, `${plus} ${st[plus].toFixed(3)} vs ${target}`);
+    assert.ok(Math.abs(st[plus] - target) < 0.03, `${plus} ${st[plus].toFixed(3)} vs ${target}`);
   });
 
   test(`chain[${id}]: ターンオーバー時に奪取者が前保持者の近くにいる（接触）`, () => {
