@@ -1,5 +1,5 @@
 // 要件トレーサビリティの検査 — 「約束」と「検証手段」の対応が切れていないかを見る。
-//   実行: node rpdx/tools/trace.mjs          （NG 件数で終了）
+//   実行: node rpdx/tools/trace.mjs          （NG が在れば 1 で終わる）
 //         node rpdx/tools/trace.mjs --md     （docs/REQUIREMENTS.md 用の表を出力）
 //
 // 検出するもの:
@@ -139,7 +139,7 @@ const main = () => {
   } else {
     console.log("\nトレーサビリティ OK（すべての要件に検証手段があり、紐付けも生きている）");
   }
-  process.exit(problems.length);
+  process.exit(problems.length ? 1 : 0);   // 件数にすると、256 件で 0（合格）に戻る
 };
 
 // 直接動かしたときだけ、出して終わる（試験は、読み込んで上の 2 つの関数を使う）

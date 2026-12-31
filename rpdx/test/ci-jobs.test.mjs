@@ -121,7 +121,8 @@ test("CI: 決めた項目と手順のほかは、書けない（増やすとき�
   const run = ["name", "run"], start = [["- uses: actions/checkout@v4", ["uses"]], [NODE, ["uses", "with"]]];
   const built = [[BUILD, run], [DIGEST, ["name", "id", "run"]]];
   const want = {
-    unit: [...start, [TESTS, run], ...built, [PAGES[0], ["name", "if", "run"]], [PAGES[1], ["name", "if", "uses", "with"]]],
+    // リプレイ評価（#247）は、組み立てと指紋の間。中身は replayeval.test.mjs が見る
+    unit: [...start, [TESTS, run], built[0], ["Replay evaluation (4 matches, 0.25s)", ["name", "timeout-minutes", "run"]], built[1], [PAGES[0], ["name", "if", "run"]], [PAGES[1], ["name", "if", "uses", "with"]]],
     screen: [...start, ...built, [PIN, run], [SCREEN, ["name", "timeout-minutes", "run"]]],
     smoke: [...start, ...built, [PIN, run], [SMOKE, run], [KEEP, ["name", "if", "uses", "with"]]],
   };
