@@ -64,8 +64,11 @@ CI は `node rpdx/test/visual/smoke.mjs` で **視覚スモーク**（決定論�
      （`gh run download <run-id> -n visual-smoke-out`）
   3. 内容をレビューし、`golden/` へ差し替えて **PR 本文に更新理由を明記**して commit → CI 緑
   意図しない差分の場合は golden を上書きせず、原因（メッシュ割れ・法線・カメラ・色）を先に直します。
-- ローカル（macOS 等）はフォントラスタライズ差で同一版でも 9〜11% ずれるため、golden 比較は
-  広い閾値（20%）の参考扱いです（存在チェックは全OSで厳密）。`UPDATE_GOLDEN=1` でのローカル生成は
+- ローカル（macOS 等）は、文字の多いパネルを比較から外しても、描画の環境差で 1% 前後（実測 0.90〜1.43%）
+  ずれるため、golden 比較の許容は **5%** です（linux は、手元でも CI でも 2.5%。存在チェックは全OSで同じ）。
+  `UPDATE_GOLDEN=1` でのローカル生成は
   自分の環境での回帰確認用で、**commit する golden は CI アーティファクト由来**にしてください。
 - スモークは依存ゼロ（Node 組込み WebSocket + CDP 生プロトコル + 公式配布 Chrome）です。
   ローカル実行は `CHROME_BIN` で Chrome を指定できます（例: macOS の Chrome.app）。
+  Chrome を動かす試験（`smoke.mjs`・`rpdx/tools/ui-probe.mjs`・`rpdx/tools/sec-probe.mjs`）は **Node 22 以上**が要ります。
+  カバレッジ門（`rpdx/tools/coverage.sh`）は、CI と同じ Node 22 の新しい版か、それより上で動かしてください。
