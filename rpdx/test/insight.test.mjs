@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { RPDX, MATCH, MATCHES } from "./load.mjs";
+import { peakToArrival } from "./goal-arrival.mjs";
 
 const E = RPDX.engine, D = RPDX.danger, PSY = RPDX.psy;
 const act = (m) => E.actualScenario(m);
@@ -84,6 +85,26 @@ test("#14: シーケンス — ターンオーバーで開始時刻がリセッ�
   assert.ok(flips > 10, `ターンオーバー検出 ${flips}`);
 });
 
+// 値が正しいかは分からない。いまの式どおりかだけを見る。線（D.curve）を通さずに、1 点ずつ計算し直して比べる（#248）。
+// 下の「CRITICAL は 2% 以下」は、線が全部 0 でも合格する。この試験を外すか分けるときは、線の下限を見る行を足す
+test("#14 蓄積: 保持の始まりから、8 秒おきの危険度を足し直した値と一致する", () => {
+  const m = MATCHES["wc2026-r16-arg-egy"], sc = act(m), start = E.playedRange(m).t0;
+  let n = 0;
+  for (let t = 100; t < 6000 && n < 5; t += 23) {
+    const q = E.sequenceAt(m, sc, t);
+    if (!q) continue;
+    const i0 = Math.round((q.t0 - start) / 8), i1 = Math.round((t - start) / 8);
+    if (i1 - i0 < 3) continue;                     // 点が 4 つ以上
+    let sum = 0;
+    for (let i = i0; i <= i1; i++) sum += D.indexAt(m, sc, start + 8 * i, { includeGK: false })[q.team].total * 8;
+    if (sum / 60 <= 0.1) continue;                 // 0 どうしを比べない
+    n++;
+    const got = D.seqAccumAt(m, sc, t, { includeGK: false }).accum;
+    assert.ok(Math.abs(got - sum / 60) <= 1e-9, `t=${t}: ${got} と、足し直した ${sum / 60}`);
+  }
+  assert.equal(n, 5, "比べた保持の数");
+});
+
 /* ---------- #11 パスネットワーク ---------- */
 test("#11: パスネットワーク — 次数総和=2×パス数・決定論・上位ペア降順", () => {
   const range = E.playedRange(MATCH);
@@ -106,19 +127,16 @@ test("#11: パスネットワーク — 次数総和=2×パス数・決定論・
 });
 
 /* ---------- #2 out-of-sample: 較正外試合での挙動 ---------- */
-test("#2: ARG-EGY（較正未使用）でも全ゴール直前にCRITICAL到達・低ベースレート維持", () => {
+test("#2: ARG-EGY（較正未使用）でも全ゴールで、球が着くまでに CRITICAL 到達・低ベースレート維持", () => {
   const m = MATCHES["wc2026-r16-arg-egy"];
   const sc = act(m);
   const pts = D.curve(m, sc, { step: 8, includeGK: false });
-  const at = (t, team) => {
-    const i = Math.max(0, Math.min(pts.length - 1, Math.round((t - pts[0].t) / 8)));
-    return pts[i].v[team];
-  };
-  for (const ev of m.events) {
-    if (ev.type !== "goal") continue;
-    let peak = 0;
-    for (let t = ev.t - 32; t <= ev.t + 4; t += 4) peak = Math.max(peak, at(t, ev.team));
-    assert.ok(peak >= D.CRIT_AT, `${ev.min} ${ev.team} 直前ピーク ${peak.toFixed(1)} < CRIT`);
+  const goals = m.events.filter((e) => e.type === "goal");
+  assert.equal(goals.length, 5, "得点の数");
+  for (const g of goals) {
+    const peak = peakToArrival(m, g);
+    assert.notEqual(peak, null, `${g.min} ${g.team}: 球がゴールに着く時刻が見つからない`);
+    assert.ok(peak >= D.CRIT_AT, `${g.min} ${g.team} ピーク ${peak.toFixed(1)} < CRIT`);
   }
   // 判別性: CRITICAL は稀（≤2%）— 常時鳴る警報ではない
   let crit = 0;

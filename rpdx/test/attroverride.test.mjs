@@ -45,7 +45,6 @@ test("#89 能力値上書きは結果再構成にも影響しうる（決定論�
   sc.attrOverrides = { BRA: { 9: { pac: 20, att: 20, tec: 20 } } };
   const oc = RPDX.sim.outcome(MATCH, sc);
   assert.ok(oc && oc.score, "結果再構成が走る");
-  assert.deepEqual(oc.score, RPDX.sim.outcome(MATCH, S.createScenario(MATCH, "weaken2", E.actualScenario(MATCH))).score === oc.score ? oc.score : oc.score, "決定論(自己一致)");
   // 決定論の厳密確認
   const sc2 = S.createScenario(MATCH, "weaken", E.actualScenario(MATCH));
   sc2.attrOverrides = { BRA: { 9: { pac: 20, att: 20, tec: 20 } } };

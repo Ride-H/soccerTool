@@ -97,11 +97,12 @@ test("スロット入替: 不正なスロットを指定したらシナリオを
   const sc = S.withFormation(MATCH, base(), KS[0], 0, shape).scenario;
   const t = E.playedRange(MATCH).t0 + 10;
   const lu = sc.lineup[KS[0]];
-  const slots = Object.keys(lu.phases[0].assign);
-  const ok = S.withSlotSwap(MATCH, sc, KS[0], t, slots[0], slots[1]);
-  assert.ok(ok.validation.ok || ok.validation.errors.length >= 0);
-  assert.notEqual(ok.scenario.lineup[KS[0]].phases[0].assign[slots[0]], lu.phases[0].assign[slots[0]]);
-  const bad = S.withSlotSwap(MATCH, sc, KS[0], t, slots[0], "存在しないスロット");
+  const [A, B] = RPDX.formations.SHAPES[shape].filter((s) => s.role !== "GK").map((s) => s.id);
+  const was = lu.phases[0].assign, ok = S.withSlotSwap(MATCH, sc, KS[0], t, A, B);
+  assert.ok(ok.validation.ok, ok.validation.errors.join());
+  const now = ok.scenario.lineup[KS[0]].phases[0].assign;
+  assert.deepEqual([now[A], now[B]], [was[B], was[A]], "2 人の場所が入れ替わる");
+  const bad = S.withSlotSwap(MATCH, sc, KS[0], t, A, "存在しないスロット");
   assert.equal(bad.validation.ok, false);
   assert.deepEqual(bad.validation.errors, ["スロットが不正"]);
   assert.equal(bad.scenario, sc, "失敗時は元のシナリオをそのまま返す");
