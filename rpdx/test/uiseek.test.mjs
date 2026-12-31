@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MATCHES } from "./load.mjs";
-import { UI, boot, col, recorded, BRA, ARG } from "./uibench.mjs";
+import { UI, boot, col, recorded, custom, customCfg, BRA, ARG, FIN } from "./uibench.mjs";
 
 const M = MATCHES[BRA], END = M.time.h2.end, STEP = 0.1;   // STEP = 台の 1 コマで進む秒（loop が 0.1 秒で頭打ちにする）
 const at = (type, no) => M.events.find((e) => e.type === type && e.no === no).t;
@@ -151,4 +151,75 @@ test("#292 時刻を書く所は、決めた所だけ（利用者が動かす操
   assert.deepEqual(offList(WRITE, Object.keys(WRITERS)), []);
   // 別の書き方で、上の数え方をすり抜けない
   for (const [what, re] of [["App[…] への書き込み", /\bApp\s*\[[^\]]*\]\s*=(?!=)/], ["まとめて書く", /Object\.assign\(\s*App\s*,/], ["App の別の名前", /=\s*App\s*[;,)]/]]) assert.doesNotMatch(UI, re, what);
+});
+
+/* ------------------------------ #296 試合の終わりで「▶ 再生」を押すと、始めから ------------------------------ */
+const TOGGLES = [["「▶ 再生」のボタン", (b) => b.press("#btnPlay")], ["空白のキー", (b) => b.key("Space")]];
+const now = (b) => [b.App.t, b.App.playing, b.text("#btnPlay")];
+const endOf = (b) => { const T = b.App.match.time; return (T.h4 || T.h3 || T.h2).end; };
+const ON = "❚❚ 停止", OFF = "▶ 再生";
+// 終わりの 1 秒前から再生し、着いて止まった所で返す（時刻を終わりに置くだけにせず、本当に着かせる）
+const finish = (b) => {
+  b.App.t = endOf(b) - 1; b.press("#btnPlay");
+  for (let i = 0; i < 20 && b.App.playing; i++) run(b, 1);
+  assert.deepEqual(now(b), [endOf(b), false, OFF], "終わりに着いて止まった（着かなければ、この試験は何も見ていない）");
+  return b;
+};
+const AT_END = {
+  // 延長なし・延長あり・自作の試合で、2 つの入口とも、始めから進む
+  restart(src) {
+    const K = col();
+    for (const [game, open] of [["延長なし", () => recorded(src)], ["延長あり", () => recorded(src, { id: FIN })], ["自作", () => custom(recorded(src), customCfg())]])
+      for (const [how, act] of TOGGLES) {
+        const b = finish(open()); act(b); K.eq(now(b), [0, true, ON], `${game}・${how}: 押した直後`);
+        run(b, 3); K.ok(near(b.App.t, 3 * STEP * 12) && b.App.playing, `${game}・${how}: 3 コマあと ${now(b)}`);
+      }
+    return K.bad;
+  },
+  // 終わりに着いても、自分からは戻らない。終わりへ跳んだすぐあと（次のコマの前）に停止を押しても、終わりに居る
+  stay(src) {
+    const K = col(); let b = finish(recorded(src)); run(b, 10); K.eq(now(b), [END, false, OFF], "着いてから 10 コマ");
+    for (const [how, act] of TOGGLES) {
+      b = recorded(src); b.App.t = 900; b.press("#btnPlay"); run(b, 1); touch(b, 150); act(b); K.eq(now(b), [END, false, OFF], `${how}: 終わりへ跳んで、すぐ停止`);
+    }
+    return K.bad;
+  },
+  // 終わりより先の時刻の URL を開いただけでは、始めへ跳ばない
+  url(src) {
+    const K = col(), b = boot(src, { search: `?match=${BRA}&t=99999` }); b.toasts();   // 起動の終わりの待ちを進める（ここで、起動の再生が始まる）
+    K.eq(now(b), [END, true, ON], "起動の再生が始まった直後"); run(b, 5); K.eq(now(b), [END, false, OFF], "5 コマあと");
+    return K.bad;
+  },
+  // 途中では、いままでどおり（前半と後半）
+  middle(src) {
+    const K = col();
+    for (const t of [900, 4000]) for (const [how, act] of TOGGLES) {
+      const b = recorded(src), what = `${t} 秒・${how}`; b.App.t = t; act(b); K.eq(now(b), [t, true, ON], `${what}: 再生`);
+      run(b, 3); const u = b.App.t; K.ok(near(u, t + 3 * STEP * 12), `${what}: 進む ${u}`); act(b); run(b, 2); K.eq(now(b), [u, false, OFF], `${what}: 停止`);
+      act(b); K.eq(now(b), [u, true, ON], `${what}: 続きから`);
+    }
+    return K.bad;
+  },
+  // ライブの間は、試合の終わりで押しても、時刻は時計のまま
+  live(src) {
+    const K = col();
+    for (const [how, act] of TOGGLES) {
+      const b = recorded(src); b.press("#btnLive"); b.press("#liveStart"); const T = b.App.match.time; b.to(T.h1.end + 1); b.press("#liveHalf"); b.to(T.h2.end + 30);
+      K.eq(b.App.t, T.h2.end, `${how}: 時計が終わりに居る`); act(b); K.eq(b.App.t, T.h2.end, `${how}: 押した直後`); run(b, 2); K.eq(b.App.t, T.h2.end, `${how}: 2 コマあと`);
+    }
+    return K.bad;
+  },
+};
+test("#296 試合の終わりで「▶ 再生」か空白のキーを押すと、始めから再生する（延長なし・延長あり・自作の試合）", () => { assert.deepEqual(AT_END.restart(UI), []); });
+test("#296 終わりに着いたら止まったままで、自分からは始めに戻らない", () => { assert.deepEqual(AT_END.stay(UI), []); });
+test("#296 終わりの時刻の URL を開いただけでは、始めに戻らない", () => { assert.deepEqual(AT_END.url(UI), []); });
+test("#296 途中の再生と停止では、時刻が跳ばない", () => { assert.deepEqual(AT_END.middle(UI), []); });
+test("#296 ライブの間は、終わりで押しても時刻が時計のまま", () => { assert.deepEqual(AT_END.live(UI), []); });
+
+// 再生と停止を替えてよい所。人が押す操作は togglePlay を通す（通さないと、終わりで押しても進まない）
+const PLAYERS = ["togglePlay", "setPlaying", "boot", "loop", "setEditMode", "liveRebuild", "liveEnter", "liveExit", "pkEnterMode", "pkExitMode"];
+test("#296 再生と停止を替える所は、決めた所だけ（人が押す操作は togglePlay を通す）", () => {
+  const SET = /\bsetPlaying\s*\(|\bApp\.playing\s*(?:=(?!=)|(?:&&|\|\||\?\?|[&|^])=)/g;
+  assert.deepEqual(offList(SET, PLAYERS), []);
+  assert.doesNotMatch(UI, /=\s*setPlaying\s*[;,)]/, "setPlaying を、別の名前や押した時の関数にしない");
 });
