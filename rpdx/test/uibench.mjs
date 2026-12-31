@@ -205,7 +205,7 @@ export const PROBE = `
     get rosterEdit() { return rosterEdit; }, set rosterEdit(v) { rosterEdit = v; }, set lastInspect(v) { lastInspect = v; } };
 })();`;
 export const boot = (src, { search = "?play=0", store = new Map(), phone = false } = {}) => {
-  const dom = makeDom(), cams = [], timers = [], win = {}, b = { dom, cams, store, fail: "", breakBuild: 0, frames: 0, fits: 0, land: " 0", watch: [] };   // land = 効く値の --land（頭に空白が付いて返るブラウザーに合わせる）・watch = 大きさの見張り
+  const dom = makeDom(), cams = [], timers = [], win = {}, b = { dom, cams, store, fail: "", breakBuild: 0, frames: 0, fits: 0, plans: 0, land: " 0", watch: [] };   // land = 効く値の --land（頭に空白が付いて返るブラウザーに合わせる）・watch = 大きさの見張り
   let drawn = null;
   dom.phone = phone;
   const $ = (s) => dom.root.querySelector(s);
@@ -217,10 +217,13 @@ export const boot = (src, { search = "?play=0", store = new Map(), phone = false
     setMatch: (m) => { drawn = m; if (b.breakBuild > 0) { b.breakBuild--; throw new Error("作り直しが止まった"); } } };
   const zero = (m) => Object.fromEntries(m.teamOrder.map((k) => [k, { total: 0, status: "OK", mods: Object.fromEntries(RPDX.danger.MODULES.map((x) => [x, 0])), contrib: [] }]));
   const R = { ...RPDX, render3d: { create: (_canvas, m) => { drawn = m; return renderer; } },
-    danger: { ...RPDX.danger, curveAsync: (m, sc, o, p, done) => done([{ t: 0, v: {} }, { t: 8, v: {} }]), indexSmooth: zero, fieldAt: () => null, zoneField: () => null, seqAccumAt: () => null },
+    // b.curves = [] を置くと、曲線の答えを待たせる（label・pre = どの仮定の、結果が付く前の曲線か）
+    danger: { ...RPDX.danger, curveAsync: (m, sc, o, p, done) => { const end = () => done([{ t: 0, v: {} }, { t: 8, v: {} }]); b.curves ? b.curves.push(Object.assign(end, { label: sc.actual ? "実試合" : sc.label, pre: !sc.outcome })) : end(); }, indexSmooth: zero, fieldAt: () => null, zoneField: () => null, seqAccumAt: () => null },
     psy: { ...RPDX.psy, teamAt: (m) => Object.fromEntries(m.teamOrder.map((k) => [k, { momentum: 0, cn: 0, ar: 0, mf: 0, hrv: 0 }])), playerAt: () => null, decisionAt: () => null, momentumCurve: (m) => [0, 600].map((t) => ({ t, v: Object.fromEntries(m.teamOrder.map((k) => [k, 0])) })) },
     physio: { ...RPDX.physio, summaryAsync() {} }, tactics: { ...RPDX.tactics, frameAnalysis: () => ({ suggestions: [] }), phaseStrip: () => [] },
     opponent: { ...RPDX.opponent, htSaturation: () => ({ meanSat: 0, backlog: 0, shareEff: 0 }) },
+    // 本物の巻き返し案は重い。ここでは、計算した回数（b.plans）だけを数え、案を 1 つ返す
+    scenlib: { ...RPDX.scenlib, recoveryPlans: (m, sc) => { b.plans++; return { trailer: m.teamOrder[0], plans: [{ label: "案", score: { ...m.meta.score }, objective: 0, atkGainPct: 0, riskPct: 0, scenario: sc }] }; } },
     sim: { ...RPDX.sim, attach: (m, sc) => (sc.outcome = { sig: 0, score: { ...m.meta.score }, actualScore: { ...m.meta.score }, added: [], removed: [], teamDelta: Object.fromEntries(m.teamOrder.map((k) => [k, { deltaPct: 0 }])) }) } };
   const localStorage = { getItem: (k) => { if (b.fail === "all") throw new Error("読めない"); return store.get(k) ?? null; }, setItem: (k, v) => { if (b.fail) throw new Error("書けない"); store.set(k, v); }, removeItem: (k) => { store.delete(k); } };
   class FileReader { readAsText(f) { const end = () => { this.result = f.text; this.onload(); }; b.reads ? b.reads.push(end) : end(); } }   // b.reads = [] を置くと、読み終わりを待たせる
