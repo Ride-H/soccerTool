@@ -278,6 +278,7 @@ self.onmessage = (e) => {
       "陣形を適用": "Apply", "分": "min", "現在": "Now", "交代を追加": "Add sub", "クリア": "Clear",
       "微調整を解除": "Reset tweaks", "実試合に戻す": "Reset to actual",
       "算定モジュール": "Modules", "ゾーニング視点": "Zoning View", "脅威寄与 TOP": "Top Threats", "危険度": "Index",
+      "モデルの支配率": "MODEL POSS.",
     },
   };
   const LANG = urlq.get("lang") === "en" ? "en" : "ja";
@@ -1043,7 +1044,7 @@ self.onmessage = (e) => {
             <div class="v" style="color:${seriesCss(k, true)}">${oc.teamDelta[k].deltaPct >= 0 ? "+" : ""}${oc.teamDelta[k].deltaPct}%</div>
           </div>`)}
       </div>
-      <div class="hint">決定論 — 同じシナリオは常に同じ結果。判定は危険度プロセス曲線（20人・GK除外）に基づく。<br>
+      <div class="hint">同じ版・同じ計算のしかたなら、同じシナリオは同じ結果になります。判定は危険度プロセス曲線（20人・GK除外）に基づく。<br>
       これは「起こり得た未来」の<b>予測ではなく</b>、モデル規則による決定論的<b>再構成</b>です。
       実ゴールの再現はアンカー（記録準拠の再現指定）に基づくため、What-if の説明は因果の発見ではありません。</div>
       ${oc.score[a] !== oc.score[b] ? markup`<div style="margin-top:8px"><button class="btn gold" id="btnRecovery">巻き返し案を比較（ビハインド側・モデル比較）</button></div><div id="recoveryBox"></div>` : EMPTY}`, "outcome");
@@ -1869,8 +1870,10 @@ self.onmessage = (e) => {
       <div><b style="color:${seriesCss(b, true)}">${m.teams[b].name}</b>（${m.teams[b].phases[0].shape} / ${m.teams[b].coach}）</div>
       <div style="margin:4px 0 8px">${xiRows(b)}</div>
       <h4>スタッツ${cal ? "（実測 — 各行に出典 / プロバイダにより差があり得ます）" : "（モデル推定・未較正 — 実測の出典はありません）"}</h4>
+      <div style="color:var(--muted);font-size:11px">得点板の「モデルの支配率」（広い画面だけに出ます）は、モデルが作ったパス回しから数えた値です。下の表の支配率とは、違うことが在ります。</div>
       <table class="stat-table">${(m.stats || []).map(s => markup`<tr><td class="a">${s[a] ?? s.BRA}</td><td class="k">${s.key}${cal && s.src ? markup`<div class="statsrc">出典: ${s.src}</div>` : EMPTY}</td><td class="b">${s[b] ?? s.JPN}</td></tr>`)}</table>
       <h4>パスネットワーク上位（モデル推定 — 保持チェーン由来・実パス記録ではない）</h4>
+      <div style="color:var(--muted);font-size:11px">最終ラインと GK の受けは、実際より大幅に少なく出ます。</div>
       ${(() => {
         const range = E.playedRange(m);
         const net = E.passNetwork(m, E.actualScenario(m), range.t1);
@@ -1947,7 +1950,18 @@ self.onmessage = (e) => {
     };
   };
 
+  // #278 危険度の式と、収録した試合の得点との関係。試合ごとに見た事が違うので、id で引く（載せていない試合では、何も出さない）。
+  // 文と得点の数は danger.test.mjs が実際の値と比べる。試合を足すときは、確かめてから 1 行足す
+  const CRIT_FACT = {
+    "wc2026-r32-bra-jpn": "この試合の3得点すべてで、球がゴールに着くまでに CRITICAL に届くように、式の強さを決めました。",
+    "wc2026-r16-arg-egy": "この試合の5得点すべてで、得点の時刻までに CRITICAL に届きます。",
+    "wc2026-sf-fra-esp": "この試合の2得点すべてで、得点の時刻までに CRITICAL に届きます。",
+    "wc2026-final-esp-arg": "この試合の1得点（106分）で、得点の時刻までに CRITICAL に届きます。",
+  };
+  const CRIT_NOTE = "（仮定を入れない試合を、「20人」と「pace反映」で計算したとき。終わった試合を見た値で、これからの得点を言い当てるものではありません）画面の数字と線は、ならした値なので、75 に届いて見えないことが在ります（線では、収録した試合のほとんどの得点で届きません）。";
   const buildModelModal = () => {
+    const meta = App.match.meta, cal = meta.calibrated !== false;   // 収録した試合か（buildInfoModal と同じ見分け方）
+    const fact = cal && Object.hasOwn(CRIT_FACT, meta.id) ? CRIT_FACT[meta.id] + CRIT_NOTE : "";
     putMarkup($("#modelBody"), markup`
       <h4>D²-Field v2 — 距離だけでなく、人数と時間も語る</h4>
       v1は「20人の相対距離」だけで危険度を合成していました。v2はそこに<b>人数</b>（局所数的優位・最終ライン欠員）と
@@ -1967,12 +1981,11 @@ self.onmessage = (e) => {
 [TRV] 侵攻速度       = clamp(v_ゴール接近/7.5) × T(ball)   （カウンターで急伸）
 
 KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.66 × 1.60)</div>
-      <div><span class="chip warn">WARNING ≥ 45</span> <span class="chip crit" style="margin-left:6px">CRITICAL ≥ 75</span>
-      — 実試合の3得点すべてが直前にCRITICALへ到達するよう較正済（52'の決定機セーブも97）。</div>
+      <div><span class="chip warn">WARNING ≥ 45</span> <span class="chip crit" style="margin-left:6px">CRITICAL ≥ 75</span>${fact ? ` — ${fact}` : ""}</div>
       <h4>ポゼッション・チェーン v2</h4>
       ボールは<b>保持チームの選手の足元</b>に付きます。保持者列は<b>持続性マルコフ</b>
-      （k_keep = 1−τ(1−π), τ=0.42）で生成 — 定常分布は実測支配率のまま、連続保持が
-      優勢側~7本/劣勢側~3.4本の実試合水準になります（独立抽選だと1.4本でパス交換に見える）。
+      （k_keep = 1−τ(1−π), τ=0.42）で生成 — 支配率が高いチームほど、長く続けて保持しやすくなります。
+      ${cal ? "チームごとの支配率は、試合の記録に近づくように調整しています（ぴったり同じにはなりません）。" : ""}
       パスは中距離カーネル・自己再抽選なし、<b>奪取は前保持者の近傍</b>（タックル収束アンカー付き）。
       さらに<b>スローイン/コーナー/ゴールキック</b>（1試合~60回）を決定論挿入し、テイカーが
       ライン際・コーナーアークへ移動して再開します。<b>記録イベント（得点・シュート・セーブ）の
@@ -1983,13 +1996,14 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       (1) 得点者/アシスト者がピッチ外なら実ゴールは消滅
       (2) 直前の攻撃危険度が実試合比55%未満に落ちても消滅
       (3) 危険度増分の積分から決定論ポアソンで追加ゴールが発生。
-      すべて乱数なし — 同じシナリオは常に同じ結末です。
+      すべて乱数なし — 同じ版・同じ計算のしかた（pace反映／幾何のみ）なら、同じシナリオは同じ結末になります。
       <b>これは予測ではありません</b>: モデル規則による決定論的な再構成であり、実ゴール再現は
       アンカー（記録準拠の再現指定）に基づくため、その説明は因果の発見ではありません。
       <h4>支配核と「幾何のみ」モード</h4>
       空間支配のガウス核は既定で σ = 5.5 + pace/100×3（paceは<b>モデル推定能力値</b>）。
-      推定属性への依存を分離検証できるよう、「幾何のみ（等能力 σ=7.0）」モードを算定モジュール
-      パネルで切替できます。切替は危険度・PSY・シナリオ結果に一貫適用（キャッシュ分離）されます。
+      「幾何のみ（等能力）」に替えると、この半径だけが全員同じ（σ=7.0）になり、能力値の「速度」が半径に効かなくなります。
+      選手の疲れや、交代のおすすめなど、ほかの計算には能力値が残ります。切替は算定モジュールのパネルです。
+      替えると、この半径を使う危険度と、そこから決まる PSY・選んでいるシナリオの結果も計算し直します。
       <h4>保持シーケンス蓄積 / 意思決定負荷（推定）</h4>
       TPA（32秒減衰）より長い「攻撃の流れ」を見るため、同一チーム連続保持の危険度積分
       （pt·分）を表示します。保持者の意思決定負荷は 開通レーン数 × 最近接プレッサー距離 ×
@@ -1998,12 +2012,16 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       公式記録の可視化と、決定論モデルによる<b>解釈支援（教育・分析検討用）</b>です。
       予測・ベッティング・スカウティング用途の製品ではなく、選手・審判・チームの実際の
       心理状態や能力を断定するものでもありません。
+      このモデルは、収録した試合の記録（成人男子のプロの試合）に合わせて作っています。
+      比べる値は成人男子のプロのものです。高校生の目標ではありません。
       <h4>ムーブメント・エンジン</h4>
-      位置は<b>純関数 f(t)</b> — 帯域制限ノイズ＋攻守モーフ＋イベントアンカー＋チェーン調整の合成で、
-      どの時刻へスクラブしても完全に同一の世界を返します。速度上限（≤9.9m/s）は各項の周波数×振幅と
-      lerpブレンドで<b>構成的に保証</b>。
+      位置は<b>純関数 f(t)</b> — 帯域制限ノイズ＋攻守モーフ＋イベントアンカー＋チェーン調整の合成です。
+      同じ試合・同じ仮定なら、ほぼ同じ場面になります。先に見た時刻によって、選手や球の場所がずれることが在ります。
+      選手の速さは、9.9m/s を超えないように作っています。ただし、攻守の勢いが変わるとき・寄せる選手が入れ替わるとき・交代の前後などで、超えることが在ります。
       <h4>交代 — ロジック不可侵</h4>
-      FIFA規則（5人・3窓・HT非カウント・再入場禁止・GK同士・常時11人）は<b>バリデータ層</b>が強制。
+      仮定で足す交代の決まり（5人・3窓。延長のある試合は 6人・4窓。HT非カウント・再入場禁止・GK同士）は、<b>バリデータ層</b>が確かめます。
+      ライブで記録した交代は、確かめずにそのまま入ります。ピッチの人数は、1 チーム 11 人です。
+      10 人になるのは、仮定で入れた退場、交代の枠を使い切ったあとの負傷、収録した決勝の退場のときです。ライブで記録した退場では、いまは減りません。
       AI提案も布陣エディタも手動編集もこの層を必ず通過します。
       <h4>PSY レイヤー v1 — 心理生理（推定・非予測）</h4>
       テニス解析のアルゴリズムをサッカーへ移植した<b>読み取り専用の解釈レイヤー</b>です。
@@ -2017,10 +2035,10 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       心理状態の断定・予測ではありません。効果量は文献の定性形状のみ借用し、実試合への適合最適化は行っていません。
       出典: テニス・モメンタム連鎖（PMC11687916）/ HRVと試合プレッシャー / Yerkes-Dodson / 精神疲労とHRV反応性低下。
       <h4>検証</h4>
-      Node.js テスト（背番号・XI・交代・時計・速度上限・決定論・規則・単調性・結果再構成・PSY性質・
-      チェーン品質・接触・生理負荷・フィルタ・UQ）全通過。チャート配色はCVD分離で機械検証済み。
+      自動の試験で、背番号・先発・交代の決まり・時計・選手の速さ・同じ結果になることなどを見ています。
+      見ているのは、決めた時刻と場面だけです。約束のうち、守れていないと分かっている物は、公開の文書「要件表」（docs/REQUIREMENTS.md）に書いています。
       <h4>検証を実行 — UQ（区間つきの断定・Issue #19）</h4>
-      <div>D²-Field の「ゴール30秒前警報」を<b>全収録試合</b>で評価し、Wilson 90%信頼区間つきで表示します。</div>
+      <div>D²-Field の「得点の30秒前から数秒あとまでに CRITICAL に届くか」を<b>全収録試合</b>で評価し、Wilson 90%信頼区間つきで表示します。</div>
       <div style="margin:8px 0"><button class="btn gold" id="btnRunUQ">全収録試合で警報性能を評価</button></div>
       <div class="formula" id="uqOut">未実行（ボタンで評価 — 曲線未計算の試合は先に計算します）</div>`, "model");
     $("#btnRunUQ").onclick = () => {
@@ -2031,7 +2049,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
         if (i >= matches.length) {
           const r = UQ.evaluate(matches);
           out.textContent = UQ.reportText(r) +
-            "\nゴール別直前ピーク: " + r.rows.map(x => `${x.match.slice(-7)} ${x.min} ${Math.round(x.peak)}`).join(" / ");
+            "\n得点の前後のピーク: " + r.rows.map(x => `${x.match.slice(-7)} ${x.min} ${Math.round(x.peak)}`).join(" / ");
           return;
         }
         D.curveAsync(matches[i], E.actualScenario(matches[i]), { step: 8, includeGK: false },
@@ -3690,7 +3708,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       ensureCurveFor(E.actualScenario(App.match), { includeGK: App.options.includeGK }, () => {});
       if (isSim()) computeOutcome(App.scenario);
     });
-    toast(geom ? "支配核: 幾何のみ（等能力・推定属性に非依存）" : "支配核: pace反映（モデル推定属性）", "gold");
+    toast(geom ? "支配核: 半径だけ全員同じ（ほかの計算は能力値のまま）" : "支配核: pace反映（モデル推定属性）", "gold");
   };
   $("#corePace").onclick = () => setCore(false);
   $("#coreGeom").onclick = () => setCore(true);

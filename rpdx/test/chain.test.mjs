@@ -93,6 +93,21 @@ for (const m of Object.values(MATCHES)) {
   });
 }
 
+// #278: 画面の「支配率が高いチームほど、長く続けて保持しやすくなります」。
+// 記録の支配率の差が 10 ポイント以上の試合で見る（差が小さい試合では、逆になることが在る）
+test("#278 chain: 記録の支配率が高い側が、平均して長く続けて保持する", () => {
+  let checked = 0;
+  for (const m of Object.values(MATCHES)) {
+    const row = (m.stats || []).find((s) => s.key === "ボール支配率");
+    const [hi, lo] = E.teamKeys(m).sort((a, b) => parseInt(row[b], 10) - parseInt(row[a], 10));
+    if (parseInt(row[hi], 10) - parseInt(row[lo], 10) < 10) continue;
+    const { runs } = E.chainStats(m, E.actualScenario(m));
+    assert.ok(runs[hi].avg > runs[lo].avg, `${m.meta.id}: ${hi} ${runs[hi].avg.toFixed(2)} 本 ≤ ${lo} ${runs[lo].avg.toFixed(2)} 本`);
+    checked++;
+  }
+  assert.ok(checked >= 3, `見た試合 ${checked}`);
+});
+
 /* ================= #51 ゴール後キックオフ（センター静止・失点側再開） ================= */
 
 test("#51 kickoff: 全ゴール後、ボールはセンター静止 → 失点側が保持し味方へ蹴り出す", () => {

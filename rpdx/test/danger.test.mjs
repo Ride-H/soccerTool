@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RPDX, MATCH } from "./load.mjs";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { RPDX, MATCH, MATCHES } from "./load.mjs";
 
 const D = RPDX.danger, E = RPDX.engine;
 
@@ -126,6 +129,33 @@ test("較正: 実試合の3失点はすべて直前にCRITICAL(≥75)へ到達",
     let peak = 0;
     for (let dt = -12; dt <= 1; dt += 1) peak = Math.max(peak, D.indexAt(MATCH, null, g.t + dt, {})[g.team].total);
     assert.ok(peak >= D.CRIT_AT, `${g.min} ${g.team} ピーク危険度 ${peak.toFixed(1)} ≥ ${D.CRIT_AT}`);
+  }
+});
+
+// #278: 画面の「モデル」に出す「この試合の N 得点すべてで CRITICAL に届く」の文が、事実と合う。
+// 試合・得点の数・「いつまでに」は、画面の表の文から読む（ここに写さない）。画面の文と同じ条件（20人・pace反映・仮定なし）で、1 秒おきに見る
+test("#278 画面の文: 収録した試合の全部の得点で、文のとおりの時までに CRITICAL に届く", () => {
+  const ui = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "app", "ui.mjs"), "utf8");
+  const facts = [...ui.matchAll(/"([\w-]+)": "この試合の(\d+)得点(?:（(\d+)分）)?([^"]*)"/g)];
+  assert.ok(facts.length >= 4, `画面の表の文が少なすぎる（${facts.length}）— 読み方が壊れていないか確認`);
+  // 始まりの字が違う行は、上の読み方では拾えない。黙って見ないままにせず、表の行と比べて落とす
+  const rows = Object.keys(new Function(`return (${ui.match(/const CRIT_FACT = (\{[\s\S]*?\n {2}\});/)[1]})`)());
+  assert.deepEqual(facts.map(([, id]) => id), rows, `画面の表に、文を読めない行が在る（表 ${rows.length} 行・読めた文 ${facts.length}）`);
+  D.setGeomOnly(false);
+  for (const [, id, count, min, rest] of facts) {
+    const m = MATCHES[id];
+    assert.ok(m, `${id}: 収録した試合に無い`);
+    const goals = m.events.filter((e) => e.type === "goal"), sc = E.actualScenario(m);
+    assert.equal(goals.length, Number(count), `${id}: 文の得点の数`);
+    if (min) assert.deepEqual(goals.map((g) => parseInt(g.min, 10)), [Number(min)], `${id}: 文の分`);
+    const arrive = rest.includes("球がゴールに着くまでに");
+    assert.ok(arrive || rest.includes("得点の時刻までに"), `${id}: 「いつまでに」が読めない: ${rest}`);
+    for (const g of goals) {
+      const end = g.t + (arrive ? 1 : 0);   // 球が着くのは、記録の時刻の約 1 秒あと
+      let peak = 0;
+      for (let t = g.t - 30; t <= end; t += 1) peak = Math.max(peak, D.indexAt(m, sc, t, { includeGK: false })[g.team].total);
+      assert.ok(peak >= D.CRIT_AT, `${id} ${g.min} ${g.team}: ${peak.toFixed(1)} < ${D.CRIT_AT}`);
+    }
   }
 });
 

@@ -873,8 +873,38 @@ Object.assign(CHECKS, {
     b.press("#livePk"); b.press("#livePk"); K.eq(b.log(), SAY, "閉じて開く: 前の知らせのまま"); b.$("#liveLog").textContent = ""; b.press("#livePk"); K.eq(b.log(), "", "閉じる");
     return K.bad;
   },
+  // 48 「モデル」と「試合情報」の説明が、開いている試合に合う（#278）。字は、空白を詰めて 1 字ずつ比べる
+  words(src) {
+    const K = col(), b = recorded(src), pack = (s) => s.replace(/\s+/g, ""), between = (s, from, to) => { const i = s.indexOf(from), j = s.indexOf(to, i); return i < 0 || j < 0 ? "見つからない" : s.slice(i + from.length, j); };
+    const NOTE = "（仮定を入れない試合を、「20人」と「pace反映」で計算したとき。終わった試合を見た値で、これからの得点を言い当てるものではありません）画面の数字と線は、ならした値なので、75 に届いて見えないことが在ります（線では、収録した試合のほとんどの得点で届きません）。";
+    const FACT = {
+      [BRA]: "この試合の3得点すべてで、球がゴールに着くまでに CRITICAL に届くように、式の強さを決めました。",
+      [ARG]: "この試合の5得点すべてで、得点の時刻までに CRITICAL に届きます。",
+      "wc2026-sf-fra-esp": "この試合の2得点すべてで、得点の時刻までに CRITICAL に届きます。",
+      [FIN]: "この試合の1得点（106分）で、得点の時刻までに CRITICAL に届きます。",
+    };
+    const see = (what, id = null) => {
+      const model = pack(b.text("#modelBody")), kids = b.$("#infoBody").children, near = (head) => { const i = kids.findIndex((x) => x.tag === "h4" && x.textContent.startsWith(head)); return kids.slice(i + 1, i + 3); };
+      K.eq(between(model, "CRITICAL≥75", "ポゼッション・チェーンv2"), id ? pack(` — ${FACT[id]}${NOTE}`) : "", `${what}: 危険度の式の下`);
+      K.eq(between(model, "τ=0.42）で生成—", "パスは中距離"), pack(`支配率が高いチームほど、長く続けて保持しやすくなります。${id ? "チームごとの支配率は、試合の記録に近づくように調整しています（ぴったり同じにはなりません）。" : ""}`), `${what}: 続けて保持する`);
+      K.ok(between(model, "本ツールの位置づけ", "ムーブメント・エンジン").endsWith("このモデルは、収録した試合の記録（成人男子のプロの試合）に合わせて作っています。比べる値は成人男子のプロのものです。高校生の目標ではありません。"), `${what}: 比べる値`);
+      const [board, table] = near("スタッツ"), [pass] = near("パスネットワーク上位");
+      K.eq([board.textContent, table.tag, table.className], ["得点板の「モデルの支配率」（広い画面だけに出ます）は、モデルが作ったパス回しから数えた値です。下の表の支配率とは、違うことが在ります。", "table", "stat-table"], `${what}: 支配率の断りは、表のすぐ上`);
+      K.eq(pass.textContent, "最終ラインと GK の受けは、実際より大幅に少なく出ます。", `${what}: パスの断りは、見出しのすぐ下`);
+    };
+    see("ブラジル–日本", BRA);
+    for (const id of Object.keys(FACT).slice(1)) { b.list(id); see(id, id); }
+    custom(b, customCfg({ name: "赤組", code: "RED" }, { name: "白組", code: "WHT" })); K.eq(b.App.match.meta.calibrated, false, "自作になる"); see("自作");
+    b.list(BRA); see("ブラジル–日本に戻す", BRA);
+    // 番号が収録した試合と同じでも、収録でなければ（calibrated が false）、収録の文を出さない
+    const m = MATCHES[BRA]; b.p.setMatch({ ...m, meta: { ...m.meta, calibrated: false } }); K.eq(b.App.match.meta.id, BRA, "番号が同じ写し"); see("番号が同じ、収録でない試合");
+    b.list(ARG); b.list(BRA); see("もう 1 度ブラジル–日本", BRA);
+    b.press("#btnLive"); b.press("#liveStart"); K.ok(b.App.match.meta.live, "ライブになる"); see("ライブ");
+    return K.bad;
+  },
 });
 
+test("#278 モデルと試合情報の説明: 試合を替えるとその試合の文になり、自作とライブには収録の文が出ない", () => { assert.deepEqual(CHECKS.words(UI), []); });
 test("#208 ライブ: 開いて得点を入れて閉じると、開く前の試合・時刻・仮定・名簿の札・目線・画角に、画面ごと戻る", () => { assert.deepEqual(CHECKS.back(UI), []); });
 test("#208 ライブ: 編集の途中で開くと編集は閉じ、閉じると、動かした位置と「元に戻す」が続きに戻る", () => { assert.deepEqual(CHECKS.edit(UI), []); });
 test("#208 試合の切り替え: 編集を開いたまま替えても、画面が止まらず、編集が残らない", () => { assert.deepEqual(CHECKS.editSwitch(UI), []); });
