@@ -217,10 +217,12 @@ export const boot = (src, { search = "?play=0", store = new Map(), phone = false
     setMatch: (m) => { drawn = m; if (b.breakBuild > 0) { b.breakBuild--; throw new Error("作り直しが止まった"); } } };
   const zero = (m) => Object.fromEntries(m.teamOrder.map((k) => [k, { total: 0, status: "OK", mods: Object.fromEntries(RPDX.danger.MODULES.map((x) => [x, 0])), contrib: [] }]));
   const R = { ...RPDX, render3d: { create: (_canvas, m) => { drawn = m; return renderer; } },
-    // b.curves = [] を置くと、曲線の答えを待たせる（label・pre = どの仮定の、結果が付く前の曲線か）
-    danger: { ...RPDX.danger, curveAsync: (m, sc, o, p, done) => { const end = () => done([{ t: 0, v: {} }, { t: 8, v: {} }]); b.curves ? b.curves.push(Object.assign(end, { label: sc.actual ? "実試合" : sc.label, pre: !sc.outcome })) : end(); }, indexSmooth: zero, fieldAt: () => null, zoneField: () => null, seqAccumAt: () => null },
+    // b.curves = [] を置くと、曲線の答えを待たせる（label・pre = どの仮定の、結果が付く前の曲線か・say = 途中の知らせ）
+    danger: { ...RPDX.danger, curveAsync: (m, sc, o, p, done) => { const end = () => done([{ t: 0, v: {} }, { t: 8, v: {} }]); b.curves ? b.curves.push(Object.assign(end, { label: sc.actual ? "実試合" : sc.label, pre: !sc.outcome, say: p })) : end(); }, indexSmooth: zero, fieldAt: () => null, zoneField: () => null, seqAccumAt: () => null },
     psy: { ...RPDX.psy, teamAt: (m) => Object.fromEntries(m.teamOrder.map((k) => [k, { momentum: 0, cn: 0, ar: 0, mf: 0, hrv: 0 }])), playerAt: () => null, decisionAt: () => null, momentumCurve: (m) => [0, 600].map((t) => ({ t, v: Object.fromEntries(m.teamOrder.map((k) => [k, 0])) })) },
-    physio: { ...RPDX.physio, summaryAsync() {} }, tactics: { ...RPDX.tactics, frameAnalysis: () => ({ suggestions: [] }), phaseStrip: () => [] },
+    // b.analyse = 「方向的解析」の計算・b.judge = 警報の評価の代わり（本物は重い）
+    physio: { ...RPDX.physio, summaryAsync() {} }, tactics: { ...RPDX.tactics, frameAnalysis: (...a) => (b.analyse ? b.analyse(...a) : { suggestions: [] }), phaseStrip: () => [] },
+    uq: { ...RPDX.uq, evaluate: (ms) => (b.judge ?? RPDX.uq.evaluate)(ms) },
     opponent: { ...RPDX.opponent, htSaturation: () => ({ meanSat: 0, backlog: 0, shareEff: 0 }) },
     // 本物の巻き返し案は重い。ここでは、計算した回数（b.plans）だけを数え、案を 1 つ返す
     scenlib: { ...RPDX.scenlib, recoveryPlans: (m, sc) => { b.plans++; return { trailer: m.teamOrder[0], plans: [{ label: "案", score: { ...m.meta.score }, objective: 0, atkGainPct: 0, riskPct: 0, scenario: sc }] }; } },
