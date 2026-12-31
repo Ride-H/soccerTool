@@ -21,6 +21,7 @@ test("結果再構成: 得点者が不在ならそのゴールは消滅・スコ
   assert.ok(!evs.some(e => e.type === "goal" && e.team === "BRA" && e.no === 22 && !e.sim));
 });
 
+// README「交代・布陣が『試合結果』を変える」の 1 つ目の例（取り消すと 1-1）を、この試験が留めている
 // #246: 得点は 1-1 でも、取り消したはずの 22 番が 66 分から終わりまでピッチに居て、9 番が居なかった
 test("結果再構成: マルティネッリ投入を取り消すと、22 番は居らず 9 番が居て、1-1", () => {
   const sc = S.fromActual(MATCH, "マルティネッリ投入なし");
@@ -53,6 +54,11 @@ test("結果再構成: 攻撃強化シナリオは追加ゴールを生みうる
   assert.ok(r.validation.ok, r.validation.errors.join("/"));
   const oc = SIM.attach(MATCH, r.scenario);
   assert.ok(oc.teamDelta.JPN.deltaPct > oc.teamDelta.BRA.deltaPct, "日本の機会創出Δが相対的に増える");
+  // README の 2 つ目の例の点。後半の始めに替えると、点は変わらない（#239）
+  assert.deepEqual(oc.score, { JPN: 3, BRA: 2 }, "README の例: 始めから 4-4-2");
+  const late = S.withFormation(MATCH, S.fromActual(MATCH, "日本442後半"), "JPN", 2880, "442");
+  assert.ok(late.validation.ok, late.validation.errors.join("/"));
+  assert.deepEqual(SIM.attach(MATCH, late.scenario).score, { JPN: 1, BRA: 2 }, "README の例: 後半の始めから 4-4-2");
   // 追加ゴールがあれば得点者はピッチ上のGK以外
   for (const g of oc.added) {
     const pr = E.presenceOf(MATCH, r.scenario, g.team, g.no);

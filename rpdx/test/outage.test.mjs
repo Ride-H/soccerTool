@@ -59,6 +59,20 @@ test("#81 現実性: 退場側の支配率が下がり・相手の危険度が�
   assert.deepEqual(SIM.outcome(MATCH, sc2).score, SIM.outcome(MATCH, sc).score);
 });
 
+// #239 README「数的不利」の例の数。画面で「60 分」と入れたときの時刻（3780 秒）・支配率は試合の終わりまで・
+// 相手の危険度は、退場の 60 秒後から 45 秒おきの平均の比。前の試験で見た世界に左右されないよう、始めに、clearCaches を持つ部品の控えを消す
+test("README の例: ブラジルの 9 番を 60 分に退場させたときの、支配率と相手の危険度", () => {
+  for (const k of Object.keys(RPDX)) if (RPDX[k] && typeof RPDX[k].clearCaches === "function") RPDX[k].clearCaches();
+  const base = S.fromActual(MATCH, "x"), at = S.minuteToT(MATCH, 60), t1 = E.playedRange(MATCH).t1;
+  assert.equal(at, 3780);
+  const r = S.withOutage(MATCH, base, "BRA", { t: at, no: 9 });
+  assert.ok(r.validation.ok, r.validation.errors.join("/"));
+  let d10 = 0, d11 = 0;
+  for (let t = at + 60; t < 5700; t += 45) { d10 += D.indexAt(MATCH, r.scenario, t).JPN.total; d11 += D.indexAt(MATCH, base, t).JPN.total; }
+  const share = (sc) => (E.possessionStats(MATCH, sc, t1).BRA * 100).toFixed(1);
+  assert.deepEqual([share(base), share(r.scenario), Math.round((d10 / d11 - 1) * 100)], ["71.6", "65.1", 134]);
+});
+
 test("#81 golden安全: outages 未指定の世界は従来とビット一致・hash不変", () => {
   const act = E.actualScenario(MATCH);
   const plain = S.createScenario(MATCH, "plain", act);
