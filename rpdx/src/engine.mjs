@@ -1348,7 +1348,8 @@
   const pnetCache = new Map();
   E.passNetwork = (match, scenario, upTo) => {
     scenario = scenario || E.actualScenario(match);
-    const key = `${E.cacheKey(match, scenario)}|${Math.round(upTo / 30)}`;
+    // #308 時刻は丸めない（丸めると、先に数えた近い時刻の数が返る）。控えは時刻 1 つに 1 つ増えるので、時刻ごとに呼ぶようにするときは上限を付ける
+    const key = `${E.cacheKey(match, scenario)}|${upTo}`;
     if (pnetCache.has(key)) return pnetCache.get(key);
     const chain = buildChain(match, scenario);
     const out = {};

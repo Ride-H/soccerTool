@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-dSvhCbxhGzFTfPV7gIZb0eGc/BCr0CM9FdFKLI5l3Uk=' 'sha256-IpyXMq5f2SsyrE0D+QhZDo99xjb+3zLdlaQhT9C4OE4='; style-src 'unsafe-inline'; style-src-elem 'sha256-JcRK6AhssNu7+VeAtrBx4D7GJE2J4So+pRJzBIBxHiI='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-ZfQUUB5xPqZsHKDWjMQLmRdlbGAOW3jrskKjaGnDTfc=' 'sha256-IpyXMq5f2SsyrE0D+QhZDo99xjb+3zLdlaQhT9C4OE4='; style-src 'unsafe-inline'; style-src-elem 'sha256-JcRK6AhssNu7+VeAtrBx4D7GJE2J4So+pRJzBIBxHiI='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <script>window.__rpdxCsp=0;document.addEventListener("securitypolicyviolation",function(e){window.__rpdxCsp++;try{console.warn("CSP",e.violatedDirective,e.blockedURI)}catch(_){}});</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RPD-X | 日本 × ブラジル 2026 — D²-Field 戦術解析</title>
@@ -4860,7 +4860,8 @@ window.addEventListener("error", (e) => {
   const pnetCache = new Map();
   E.passNetwork = (match, scenario, upTo) => {
     scenario = scenario || E.actualScenario(match);
-    const key = `${E.cacheKey(match, scenario)}|${Math.round(upTo / 30)}`;
+    // #308 時刻は丸めない（丸めると、先に数えた近い時刻の数が返る）。控えは時刻 1 つに 1 つ増えるので、時刻ごとに呼ぶようにするときは上限を付ける
+    const key = `${E.cacheKey(match, scenario)}|${upTo}`;
     if (pnetCache.has(key)) return pnetCache.get(key);
     const chain = buildChain(match, scenario);
     const out = {};
