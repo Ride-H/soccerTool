@@ -415,7 +415,7 @@ const panel = (match, { instant = false, real: realOf = null } = {}) => {
   const keyOf = (sc, team, no) => JSON.stringify([sc.actual ? "実試合" : [sc.subs, sc.attrOverrides, sc.outages, sc.outcome && sc.outcome.score], team, no]);
   const valueOf = (key) => { if (!nos.has(key)) nos.set(key, nos.size + 1); const n = nos.get(key); return { avgP: n, loadKJ: 10 * n, sprints: n, hsr: 100 * n }; };
   const b = { $, jobs, waits, asked, results, modes, toasts, score: up(1), up, moved: 0, busy: 0, clock: 1000 };
-  const stubs = ["buildSubList", "buildRoster", "drawEditor", "buildStatic", "updateSubSlots", "dropEngineCaches", "putMarkup", "putStyle", "kitCss", "seriesCss", "cssNum", "fmtDist", "markup", "renderSuggestions"];
+  const stubs = ["buildSubList", "buildRoster", "drawEditor", "buildStatic", "updateSubSlots", "dropEngineCaches", "putMarkup", "putStyle", "kitCss", "seriesCss", "cssNum", "fmtDist", "markup", "renderSuggestions", "resetUQ", "renderEditAnalysis"];
   const env = {
     R: { ...RPDX, data: { ...RPDX.data, MATCH: match } }, S, G, F: RPDX.formations, SCN: RPDX.scenlib, PSY: { clearCaches() {} },
     E: { ...E, distanceCovered: () => { b.moved++; return 0; }, fatigueOf: () => 0, eventsOf: () => [] },

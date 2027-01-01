@@ -1986,6 +1986,10 @@ self.onmessage = (e) => {
     "wc2026-final-esp-arg": "この試合の1得点（106分）で、得点の時刻までに CRITICAL に届きます。",
   };
   const CRIT_NOTE = "（仮定を入れない試合を、「20人」と「pace反映」で計算したとき。終わった試合を見た値で、これからの得点を言い当てるものではありません）画面の数字と線は、ならした値なので、75 に届いて見えないことが在ります（線では、収録した試合のほとんどの得点で届きません）。";
+  // 警報の評価の回（#305）。計算のしかたか試合が替わるか、もう 1 度押されたら進み、前の回は、何も書かずに止まる
+  const UQ_IDLE = "未実行（ボタンで評価 — 曲線未計算の試合は先に計算します）";
+  let uqRun = 0;
+  const resetUQ = () => { uqRun++; $("#uqOut").textContent = UQ_IDLE; };
   const buildModelModal = () => {
     const meta = App.match.meta, cal = meta.calibrated !== false;   // 収録した試合か（buildInfoModal と同じ見分け方）
     const fact = cal && Object.hasOwn(CRIT_FACT, meta.id) ? CRIT_FACT[meta.id] + CRIT_NOTE : "";
@@ -2067,20 +2071,22 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
       <h4>検証を実行 — UQ（区間つきの断定・Issue #19）</h4>
       <div>D²-Field の「得点の30秒前から数秒あとまでに CRITICAL に届くか」を<b>全収録試合</b>で評価し、Wilson 90%信頼区間つきで表示します。</div>
       <div style="margin:8px 0"><button class="btn gold" id="btnRunUQ">全収録試合で警報性能を評価</button></div>
-      <div class="formula" id="uqOut">未実行（ボタンで評価 — 曲線未計算の試合は先に計算します）</div>`, "model");
+      <div class="formula" id="uqOut"></div>`, "model");
+    resetUQ();   // 欄を作り直した。前の試合で始めた評価も止める
     $("#btnRunUQ").onclick = () => {
-      const out = $("#uqOut");
+      const out = $("#uqOut"), run = ++uqRun;
       const matches = Object.values(R.data.MATCHES || { [App.match.meta.id]: App.match });
       out.textContent = "危険度曲線を準備中…";
       const prep = (i) => {
+        if (run !== uqRun) return;   // 前の回
         if (i >= matches.length) {
           const r = UQ.evaluate(matches);
-          out.textContent = UQ.reportText(r) +
+          out.textContent = `計算のしかた: ${$(D.isGeomOnly() ? "#coreGeom" : "#corePace").textContent}\n` + UQ.reportText(r) +
             "\n得点の前後のピーク: " + r.rows.map(x => `${x.match.slice(-7)} ${x.min} ${Math.round(x.peak)}`).join(" / ");
           return;
         }
         D.curveAsync(matches[i], E.actualScenario(matches[i]), { step: 8, includeGK: false },
-          (p) => { out.textContent = `曲線計算中 ${i + 1}/${matches.length} — ${Math.round(p * 100)}%`; },
+          (p) => { if (run === uqRun) out.textContent = `曲線計算中 ${i + 1}/${matches.length} — ${Math.round(p * 100)}%`; },
           () => prep(i + 1));
       };
       prep(0);
@@ -3719,6 +3725,7 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     App.options.includeGK = inc;
     $("#gk20").classList.toggle("on", !inc);
     $("#gk22").classList.toggle("on", inc);
+    renderEditAnalysis();   // 編集中なら、「方向的解析」を、いまの人数で書き直す（#313）
     ensureCurveFor(E.actualScenario(App.match), { includeGK: inc }, () => {});
     if (isSim()) ensureCurveFor(App.scenario, { includeGK: inc }, () => {});
   };
@@ -3732,6 +3739,8 @@ KIKEN = 100 × clamp((.18·SDI+.15·CPR+.13·PLV+.22·OVL+.20·TPA+.12·TRV)^0.6
     curveStore.clear();
     if (isSim()) { dropOutcome(App.scenario); renderOutcome(); }   // 前の計算のしかたの点と動きを、すぐ外す（#303）
     renderSuggestions(null);   // 前の計算のしかたで並べた「交代の提案」も消す
+    resetUQ();   // 「モデル解説」の評価も、未実行に戻す（#305）
+    renderEditAnalysis();   // 編集中なら、「方向的解析」を、いまの計算のしかたで書き直す（#313）
     $("#corePace").classList.toggle("on", !geom);
     $("#coreGeom").classList.toggle("on", geom);
     ensureCurveFor(E.actualScenario(App.match), { includeGK: false }, () => {
