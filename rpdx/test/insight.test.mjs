@@ -126,6 +126,31 @@ test("#11: パスネットワーク — 次数総和=2×パス数・決定論・
   assert.equal(net, net2, "キャッシュ命中（決定論）");
 });
 
+test("#308 パスのつながりの数が、先に数えた時刻で変わらない（早い順・遅い順）", () => {
+  const sc = act(MATCH), keys = E.teamKeys(MATCH);
+  const at = (t) => E.passNetwork(MATCH, sc, t);
+  const text = (t) => { const n = at(t); return JSON.stringify(keys.map((k) => [n[k].total, n[k].pairs, n[k].central])); };
+  // 2,985〜3,015 秒 = 直す前の形で、控えの鍵が 1 つになっていた枠
+  const ts = [];
+  for (let t = 2986; t <= 3014; t += 0.25) ts.push(t);
+  // 正しい値 = 控えを消してから、その時刻だけを数えた値
+  const alone = [2986, 3000, 3014].map((t) => { E.clearCaches(); return { t, text: text(t), n: keys.reduce((a, k) => a + at(t)[k].total, 0) }; });
+  assert.ok(alone[0].n < alone[1].n && alone[1].n < alone[2].n, `間にパスが在る時刻で見る（${alone.map((a) => a.n)}。同じなら時刻を選び直す）`);
+  E.clearCaches();
+  const up = ts.map(text);
+  E.clearCaches();
+  const down = [...ts].reverse().map(text).reverse();
+  const bad = [];
+  for (const a of alone) {
+    const i = ts.indexOf(a.t);
+    if (up[i] !== a.text) bad.push(`早い時刻を先に数えると、${a.t} 秒の結果が違う`);
+    if (down[i] !== a.text) bad.push(`遅い時刻を先に数えると、${a.t} 秒の結果が違う`);
+  }
+  const differ = ts.filter((_, i) => up[i] !== down[i]);
+  if (differ.length) bad.push(`2 つの順で違う時刻 ${differ.length} / ${ts.length}（始め ${differ[0]} 秒）`);
+  assert.deepEqual(bad, []);
+});
+
 /* ---------- #2 out-of-sample: 較正外試合での挙動 ---------- */
 test("#2: ARG-EGY（較正未使用）でも全ゴールで、球が着くまでに CRITICAL 到達・低ベースレート維持", () => {
   const m = MATCHES["wc2026-r16-arg-egy"];
