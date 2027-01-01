@@ -1,5 +1,7 @@
 // 画面の使いやすさ・見やすさを**測る**道具（目視だけに頼らない）。
 //   node rpdx/tools/ui-probe.mjs [--url=...] [--w=390] [--h=844] [--scene=名前の一部]
+//   終了: 0 = 全部の画面を測れて、指摘なし ／ 1 = 全部を測れたが、指摘が在る ／ 2 = 測れなかった画面が在るか、途中で止まった
+//   **測れなかった画面は、合格に数えない**（#262）。開けない・操作部が無い・途中で止まった、は、画面の名前と訳を終わりにまとめて出す
 //
 // 見るもの:
 //   1. 操作標的の大きさ — 試合を見ながら押すボタンは 44px 以上（Apple HIG / WCAG 2.5.5 の目安）
@@ -17,6 +19,7 @@
 // 閉じている引き出しの中身を「画面外」と数えない。開いていないものは、その画面には
 // 存在しないものとして扱う（閉じた引き出しを不具合として数えると、本物の不具合が埋もれる）。
 import { launch } from "../test/visual/cdp.mjs";
+import { isMain } from "./ismain.mjs";
 
 const arg = (k, d) => { const a = process.argv.find((s) => s.startsWith(`--${k}=`)); // 値に = を含む（URL 等）ので split は使わない
   return a ? a.slice(a.indexOf("=") + 1) : d; };
@@ -24,10 +27,23 @@ const W = +arg("w", 390), H = +arg("h", 844);
 const URL_ = arg("url", `file://${new URL("../../dist/rpdx.html", import.meta.url).pathname}?play=0`);
 const only = arg("scene", "");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const READY_LIMIT_MS = 40000;   // アプリの起動を待つ上限
 
-// すべての引き出し・シートを閉じた状態へ戻す（シーン間で状態を持ち越さない）
+// 例外の文。1 行目だけ・200 字まで（呼び出しの跡や、送った式の全部を出さない）
+const why = (e) => String((e && e.message) || e || "例外").split("\n")[0].slice(0, 200);
+
+// すべての引き出し・シートを閉じた状態へ戻す（シーン間で状態を持ち越さない）。
+// 見えているかの見方 probeSee も、ここで画面に置く（操作部・引き出し・PK 戦が、同じ物を使う）
+//   inWin = 四角の端が 4 つとも窓の中（ゆとり 0.5px） / boxIn = 在って、隠れておらず、全部が窓の中 / onWin = 隠れておらず、窓に 1px 以上かかっている
 const RESET = `(() => {
   const q = (s) => document.querySelector(s);
+  const shown = (el) => { for (let e = el; e; e = e.parentElement) { const s = getComputedStyle(e);
+    if (s.display === "none" || s.visibility === "hidden" || s.opacity === "0") return false; } return true; };
+  const inWin = (r) => r.top >= -0.5 && r.bottom <= innerHeight + 0.5 && r.left >= -0.5 && r.right <= innerWidth + 0.5;
+  const boxIn = (s) => { const el = q(s); if (!el || !shown(el)) return false; const r = el.getBoundingClientRect(); return r.width >= 1 && r.height >= 1 && inWin(r); };
+  const onWin = (s) => { const el = q(s); if (!el || !shown(el)) return false; const r = el.getBoundingClientRect();
+    return Math.min(r.right, innerWidth) - Math.max(r.left, 0) >= 1 && Math.min(r.bottom, innerHeight) - Math.max(r.top, 0) >= 1; };
+  globalThis.probeSee = { shown, inWin, boxIn, onWin };
   for (const s of ["#dockL", "#dockR"]) q(s) && q(s).classList.remove("shown");
   for (const s of ["#viewbar", "#timelineWrap"]) q(s) && q(s).classList.remove("open");
   q("#inspector") && q("#inspector").classList.remove("open");
@@ -38,13 +54,14 @@ const RESET = `(() => {
   return "ok";
 })()`;
 
-// 測る画面。open は「その画面を出す操作」。要素が無ければその画面は飛ばす。
+// 測る画面。open は「その画面を出す操作」。途中で止まれば「開けなかった」= 測れなかったに数える（終了 2）。
 // mustSee: その画面を開いた目的を果たすために、**スクロールせずに見えていなければ**
 // ならない操作部。これを宣言しないと、開いたのに画面外にある操作を見逃す
 // （#195: PK パネルが下端の 300px 超はみ出したまま指摘 0 件だった）。
 //
 // 引き出し（dockL/dockR）に mustSee を置かないのは意図的。あれは縦スクロールする一覧で、
 // はみ出しが正常だから。**一覧はスクロールしてよい／操作盤はスクロールさせない**の区別。
+// 代わりに opens で、開いたあとに箱そのものが画面の中に出たことを見る（出てこなければ、測れなかったに数える）。
 function holdScene(name, box, open, after = "") {
   const B = JSON.stringify(box);
   return { name, open, scope: box, mustSee: [`${box} .btn:not(.danger)`, `${box} .btn.danger`],
@@ -80,12 +97,12 @@ const EST = `(() => { ${PARTS}
 
 // ライブの、選ぶ欄（交代・時計合わせ・アディショナルタイム）。横向きで、開いた直後に、見出し・番号の全部・終わりのボタンが、送らずに見えて押せること（#333）。
 // 測るのは欄の中だけ（scope）。帯が動いて、上に残る知らせの下に入った出来事のボタンは、送れば押せる。送る前の形は「ライブ実況バー」で測っている。
-// open は、途中で止まっても hold まで進める（出せなかった画面を、合格に数えないため）。hold と close は、何も開いていない形でも止まらない。
-// then: 開いてから wait ミリ秒あとに、2 つ目の手（act）を押す。続けて押すと、2 度押しを防ぐ 0.4 秒の間なので効かない
+// hold と close は、何も開いていない形でも止まらない。
+// then: 開いてから wait ミリ秒あとに、2 つ目の手（act）を押す。続けて押すと、2 度押しを防ぐ 0.4 秒の間なので効かない。できなければ、open と同じ「開けなかった」
 function pickScene(name, key, head, count, last, press, then) {
   return { name, phone: true, scope: "#liveSubPick", holdName: name, then,
-    open: `(() => { try { document.querySelector("#btnLive").click(); document.querySelector("#liveTeams .btn").click(); document.querySelector("#liveStart").click();
-      ${press}; } catch { } return "ok"; })()`,
+    open: `(() => { document.querySelector("#btnLive").click(); document.querySelector("#liveTeams .btn").click(); document.querySelector("#liveStart").click();
+      ${press}; return "ok"; })()`,
     hold: `(() => { ${PARTS} const bad = [], box = q("#liveSubPick"), kids = box && getComputedStyle(box).display !== "none" ? [...box.children] : [];
       const i = kids.map((k) => k.classList.contains("hint")).lastIndexOf(true), h = kids[i], end = kids[kids.length - 1];
       if (!h || !h.textContent.startsWith(${JSON.stringify(head)})) return JSON.stringify([${JSON.stringify(`見出し「${head}」が出ていない`)}]);
@@ -105,13 +122,27 @@ function pickScene(name, key, head, count, last, press, then) {
 }
 const SUB = `[...document.querySelectorAll("#liveEvents button")].find((x) => x.textContent.includes("交代")).click()`;
 
+// PK 戦の間は消える欄（要件 UX-07）。入る前に見えていたことを probePk に覚えてから、入る
+const PK_GONE = { "#dockR": "危険度の欄（#dockR）", "#timelineWrap": "時間軸（#timelineWrap）" };
+const PK_KEYS = JSON.stringify(Object.keys(PK_GONE));
+const PK_LEFT = `JSON.stringify({ was: globalThis.probePk, left: ${PK_KEYS}.filter((s) => probeSee.onWin(s)) })`;
+// PK 戦の試合時刻。終わりは、アプリが使う関数を通さずに、試合の時刻の表から取る（同じ誤りを、両方で見落とさないため）。
+// 差は「0.5 秒以内だと言えないとき」に当てる（数でない値は、「0.5 秒を超える」の形だと当たらずに過ぎる）。
+// 数かどうかは画面の中で決めて、字で返す（数でない値は、受け渡しの間に別の値へ替わる）
+const PK_TIME = `(() => { const A = RPDX.app, T = A.match.time, end = (T.h4 || T.h3 || T.h2).end, el = document.querySelector("#clock");
+  if (!el || !probeSee.shown(el)) return JSON.stringify({ none: true });
+  const want = RPDX.engine.clockAt(A.match, end).disp, said = el.textContent, gap = Math.abs(A.t - end), off = !(gap <= 0.5);
+  const more = !Number.isFinite(A.t) || !Number.isFinite(end) ? "・画面の中の時刻か、試合の終わりが、数でない"
+    : said === want ? "・画面の中の時刻は、終わりと " + gap.toFixed(1) + " 秒ちがう" : "";
+  return JSON.stringify({ wrong: off || said !== want, say: "PK 戦の試合時刻が、試合の終わりでない: 「" + said + "」（終わりは「" + want + "」）" + more }); })()`;
+
 const SCENES = [
   // est: 横向きのとき、「推定」の札 2 つが見えていることも測る（ひな形の試合は未較正なので、2 つとも出る）
   { name: "分析画面（初期表示）", open: `"ok"`, est: true },
   // land: 幅が高さより大きいときだけ測る。縦の編集の帯は、まだ基準に届かない（#274 で直して、land を外す）
   { name: "編集の帯（横向き）", land: true, open: `document.querySelector("#btnEdit").click(), "ok"`, mustSee: ["#editSave", "#editExit"] },
-  { name: "左の引き出し（設定・危険度）", open: `document.querySelector("#toggleL").click(), "ok"` },
-  { name: "右の引き出し（名簿・配置）", open: `document.querySelector("#toggleR").click(), "ok"` },
+  { name: "左の引き出し（名簿・配置・交代）", open: `document.querySelector("#toggleL").click(), "ok"`, opens: "#dockL" },
+  { name: "右の引き出し（危険度・算定）", open: `document.querySelector("#toggleR").click(), "ok"`, opens: "#dockR" },
   { name: "表示切替バー", open: `document.querySelector("#viewToggle").click(), "ok"`, mustSee: ["#viewbar .cam"] },
   { name: "危険度タイムライン", open: `document.querySelector("#tlToggle").click(), "ok"`, mustSee: ["#btnPlay"], est: true },
   { name: "選手インスペクタ", open: `document.querySelector("#inspector").classList.add("open"), "ok"`, mustSee: ["#inspClose"], est: true },
@@ -134,7 +165,8 @@ const SCENES = [
   { name: "編集を開いてからライブを開く", open: `(document.querySelector("#btnEdit").click(), globalThis.probeEdited = document.querySelector("#editBar").classList.contains("open"), document.querySelector("#btnLive").click(), "ok")`,
     mustSee: ["#liveStart", "#liveUndo"], holdName: "編集",
     hold: `JSON.stringify([...(globalThis.probeEdited ? [] : ["ライブを開く前に、編集が開いていない"]), ...(document.querySelector("#editBar").classList.contains("open") ? ["ライブを開いても、編集が開いたまま"] : [])])` },
-  { name: "PK コース記録", open: `(document.querySelector("#btnLive").click(), document.querySelector("#livePk").click(), "ok")`,
+  { name: "PK コース記録", pk: true,
+    open: `(document.querySelector("#btnLive").click(), globalThis.probePk = ${PK_KEYS}.filter((s) => probeSee.boxIn(s)), document.querySelector("#livePk").click(), "ok")`,
     mustSee: ["#pkGrid", "#pkOk", "#pkNg"] },
   // 試合中の PK は、ライブの帯の中に出る。横向きでは、知らせ・チーム・コース・○ ✕ を、送らずに押せること（#297）。縦は、送って押す並びのまま
   { name: "試合中の PK", phone: true, holdName: "試合中の PK",
@@ -174,8 +206,9 @@ const SCENES = [
 const probeFor = (mustSee, scope) => `(() => {
   const MUST = ${JSON.stringify(mustSee || [])};
   const ROOT = ${JSON.stringify(scope || "")} ? document.querySelector(${JSON.stringify(scope || "")}) : document;
-  if (!ROOT) return JSON.stringify({ targets: [], texts: [], hidden: 0, unseen: [], scrollX: false, missing: true,
+  if (!ROOT) return JSON.stringify({ targets: [], texts: [], hidden: 0, unseen: [], lost: [], scrollX: false, missing: true,
     scrollW: 0, winW: window.innerWidth, winH: window.innerHeight });
+  const { shown, inWin } = probeSee;
   const lum = (c) => { const m = c.match(/[\\d.]+/g).map(Number);
     const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
     return 0.2126 * f(m[0]) + 0.7152 * f(m[1]) + 0.0722 * f(m[2]); };
@@ -200,8 +233,6 @@ const probeFor = (mustSee, scope) => `(() => {
     }
     return \`rgb(\${Math.round(r)}, \${Math.round(g)}, \${Math.round(b)})\`;
   };
-  const shown = (el) => { for (let e = el; e; e = e.parentElement) { const s = getComputedStyle(e);
-    if (s.display === "none" || s.visibility === "hidden" || s.opacity === "0") return false; } return true; };
   // 親のスクロール領域の外へ出ている（横スクロールしないと見えない）要素は、
   // 「その画面に出ているもの」として数えない。数えると、実際にはそこに描かれていない
   // 要素の中心が別の要素に当たり、「覆われて押せない」として大量に誤検出される。
@@ -216,7 +247,7 @@ const probeFor = (mustSee, scope) => `(() => {
     }
     return false;
   };
-  const out = { targets: [], texts: [], hidden: 0, unseen: [],
+  const out = { targets: [], texts: [], hidden: 0, unseen: [], lost: [],
     scrollX: document.documentElement.scrollWidth > window.innerWidth + 1,
     scrollW: document.documentElement.scrollWidth, winW: window.innerWidth, winH: window.innerHeight };
   // 入力欄も「押す/触る」標的。ボタンだけ見ていると、小さすぎる入力欄を見逃す。
@@ -265,18 +296,22 @@ const probeFor = (mustSee, scope) => `(() => {
     const st = getComputedStyle(el);
     out.texts.push({ txt: txt.slice(0, 14), size: parseFloat(st.fontSize), fg: st.color, bg: bgOf(el) });
   }
-  // その画面を開いた目的を果たす操作部が、スクロールせずに見えているか
+  // その画面を開いた目的を果たす操作部が、スクロールせずに見えているか。
+  // 無い・1 つも見えていない = 測れなかった（lost）。画面の外・帯の中で送られている = 場所が分かるので、指摘（unseen）
+  const centerIn = (el) => { const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    return cx >= 0 && cy >= 0 && cx <= window.innerWidth && cy <= window.innerHeight; };
   for (const sel of MUST) {
-    for (const el of document.querySelectorAll(sel)) {
-      const r = el.getBoundingClientRect();
-      if (r.width < 1 || !shown(el)) continue;
-      const okY = r.top >= -0.5 && r.bottom <= window.innerHeight + 0.5;
-      const okX = r.left >= -0.5 && r.right <= window.innerWidth + 0.5;
-      if (!okY || !okX) out.unseen.push({ sel,
-        label: ((el.textContent || el.getAttribute("aria-label") || el.tagName) + "").trim().slice(0, 14),
-        top: Math.round(r.top), bottom: Math.round(r.bottom) });
-      break;   // 同じ選択子は代表 1 個で足りる
-    }
+    const all = [...document.querySelectorAll(sel)], up = all.filter((el) => el.getBoundingClientRect().width >= 1 && shown(el));
+    if (!all.length) { out.lost.push("必ず見えるはずの操作部が無い: " + sel); continue; }
+    if (!up.length) { out.lost.push("必ず見えるはずの操作部が隠れている: " + sel); continue; }
+    // 代表は、始めの見えている 1 つ。それが帯の中で送られて切れているときだけ、切れずに見えている次の物で見る
+    let el = up[0], band = centerIn(el) && clippedByScroll(el);
+    const next = band && up.find((x) => centerIn(x) && !clippedByScroll(x));
+    if (next) { el = next; band = false; }
+    const r = el.getBoundingClientRect();
+    if (band || !inWin(r)) out.unseen.push({ sel, band,
+      label: ((el.textContent || el.getAttribute("aria-label") || el.tagName) + "").trim().slice(0, 14),
+      top: Math.round(r.top), bottom: Math.round(r.bottom) });
   }
   return JSON.stringify(out);
 })()`;
@@ -296,13 +331,10 @@ export const MIN_TARGET = 44, MIN_FONT = 11, MIN_CONTRAST = 4.5, MIN_CONTRAST_LG
 // 黙って除外するのではなく、実測の出力に「既知」として毎回出す。
 export const KNOWN_UNSEEN = {};
 
-// 1 画面ぶんの判定。返値 { name, targets, texts, findings[] }
-const judge = (name, data, extra = [], holdName = "選択の箱") => {
-  const findings = [], known = [];
-  const seen = new Set();
-  const add = (msg) => { if (!seen.has(msg)) { seen.add(msg); findings.push(msg); } };
-  if (data.missing) add("測る範囲が無い: 画面に出ていない");
-  for (const m of extra) add(`${holdName}: ${m}`);
+// 1 画面ぶんの判定。測った中身 data を読んで、結果 r に、数・指摘・測れなかった訳を足す
+const judge = (r, data, scope) => {
+  const seen = new Set(r.findings);
+  const add = (msg) => { if (!seen.has(msg)) { seen.add(msg); r.findings.push(msg); } };
   for (const t of data.targets) {
     const cr = ratio(t.fg, t.bg);
     if (Math.min(t.w, t.h) < MIN_TARGET) add(`標的が小さい: 「${t.label}」 ${t.w}×${t.h}px（基準 ${MIN_TARGET}）`);
@@ -313,14 +345,16 @@ const judge = (name, data, extra = [], holdName = "選択の箱") => {
   }
   for (const x of data.texts) if (x.size < MIN_FONT) add(`文字が小さい: 「${x.txt}」 ${x.size}px`);
   if (data.scrollX) add(`横スクロールが出ている（内容 ${data.scrollW}px > 画面 ${data.winW}px）`);
-  const allow = KNOWN_UNSEEN[name] || [];
-  for (const u of data.unseen || []) {
-    const msg = `開いても画面に出ていない: 「${u.label}」（${u.sel}・上${u.top} 下${u.bottom} / 画面 ${data.winH}）`;
-    if (allow.includes(u.sel)) known.push(msg + " ← 既知（#197 で解消予定）");
+  const allow = KNOWN_UNSEEN[r.name] || [];
+  for (const u of data.unseen) {
+    const msg = `開いても画面に出ていない: 「${u.label}」（${u.sel}・上${u.top} 下${u.bottom} / 画面 ${data.winH}${u.band ? "・帯の中で送られている" : ""}）`;
+    if (allow.includes(u.sel)) r.known.push(msg + " ← 既知（#197 で解消予定）");
     else add(msg);
   }
-  return { name, nTargets: data.targets.length, nTexts: data.texts.length, hidden: data.hidden,
-    unseen: (data.unseen || []).length, findings, known };
+  Object.assign(r, { nTargets: data.targets.length, nTexts: data.texts.length, hidden: data.hidden, unseen: data.unseen.length });
+  r.unmeasured.push(...data.lost);
+  if (data.missing) r.unmeasured.push(`測る範囲が画面に無い: ${scope}`);
+  if (!data.targets.length && !r.unmeasured.length) r.unmeasured.push("押す物が 1 つも見えない（標的 0 個）");
 };
 
 // ---- 左の引き出しを指で送る（#337） ----
@@ -349,16 +383,15 @@ const SWIPE_PAGE = `(() => { const q = (s) => document.querySelector(s), D = q("
       if (inner && left < ${SWIPE.room}) bad.push("一覧の中の残り " + left + "px");
       return { x, y, bad, dock: D.scrollTop, list: box ? e.scrollTop : 0 }; } };
   return 1; })()`;
-// できなかったことは、訳が何でも、どの送りかを付けて指摘にする（とばして合格にしない）
-const swipeProbe = async (b, { url, width, height }) => {
-  const r = { name: SWIPE.name, swipe: true, lines: [], findings: [], known: [], sent: 0, chrome: "版が分からない" };
-  let at = "ページを開く", page = null;
+// できなかったこと（送る前の形が合わない・途中で止まった・回数が足りない）は、どの送りかを付けて「測れなかった」に数える。指摘は、送ったのに動かなかったときだけ
+const swipeProbe = async (b, { url, width, height }, r) => {
+  let at = "ページを開く", page = null, silent = false;
   const one = async (label, box, up, { rows = 0, inner = false } = {}) => {
     at = label;
     const args = `${JSON.stringify(box)}, ${up}`;
     await page.evaluate(`probeSwipe.put(${args}, ${rows})`); await sleep(500);
     const a = await page.evaluate(`probeSwipe.see(${args}, ${inner})`);
-    if (a.bad.length) { r.findings.push(`測れない: ${label}（${a.bad.join("・")}）`); return; }
+    if (a.bad.length) { r.unmeasured.push(`送る前の形が合わない: ${label}（${a.bad.join("・")}）`); return; }
     await page.swipe({ x: a.x, y: a.y, dy: up ? SWIPE.px : -SWIPE.px }); r.sent++; await sleep(450);
     const c = await page.evaluate(`probeSwipe.see(${args}, ${inner})`), way = up ? -1 : 1;
     const dock = Math.round((c.dock - a.dock) * way), list = Math.round((c.list - a.list) * way);
@@ -373,10 +406,7 @@ const swipeProbe = async (b, { url, width, height }) => {
     // 端末の保存は、ページを分けても共通。前の画面の残りを持ち込まない
     await page.injectOnNewDocument(`globalThis.probeKept = (() => { try { localStorage.clear(); return localStorage.length; } catch (e) { return -1; } })();`);
     await page.navigate(url);
-    let ready = false;
-    for (const t0 = Date.now(); !ready && Date.now() - t0 < 40000;) { await sleep(300); ready = await page.evaluate("!!(globalThis.RPDX && RPDX.app && RPDX.app.match)"); }
-    if (!ready) throw new Error("40 秒待っても、試合が出ない");
-    await sleep(1200);
+    await bootWait(page);
     if ((await page.evaluate("globalThis.probeKept")) !== 0) throw new Error("端末の保存を空にできない");
     r.chrome = await page.evaluate(`(navigator.userAgent.match(/Chrome\\/[\\d.]+/) || ["版が分からない"])[0]`);
     at = "引き出しを開く";
@@ -391,84 +421,243 @@ const swipeProbe = async (b, { url, width, height }) => {
     if (!(await page.evaluate("probeSwipe.dock()"))) { await page.evaluate(`document.querySelector("#toggleL").click(), 1`); await sleep(700); }
     await dockIn();
     await both("ライブ中の名簿", "#plist");
-  } catch (e) { r.findings.push(`指の送りが途中で止まった: ${at}（${e.message}）`); }
-  if (r.sent !== SWIPE.sends) r.findings.push(`送った回数が足りない: ${r.sent}/${SWIPE.sends} 回`);
-  if (page) await page.dispose();
+  } catch (e) { silent = Boolean(e.timedOut); r.bare = true; r.unmeasured.push(`途中で測れなくなった: ${why(e)}（指の送り・${at}）`); }
+  // ほかの訳が在るときは、足さない（同じ失敗を 2 度数えない）
+  if (!r.unmeasured.length && r.sent !== SWIPE.sends) r.unmeasured.push(`送った回数が足りない: ${r.sent}/${SWIPE.sends} 回`);
+  if (page && !silent) await page.dispose();
+};
+
+// ---- 何を測るか（ブラウザーを起こす前に決める） ----
+// 1 画面も測らずに終えるときの失敗。said = 出す字の全部
+const halt = (said) => Object.assign(new Error(said.split("\n")[0]), { said });
+
+// スマホの並びになる大きさか。数は PHONE_CSS の字から読む（ここに手で書くと、条件が替わったときに黙ってずれる）
+const phoneSize = (w, h, touch) => {
+  const m = /^\(max-width: (\d+)px\), \(max-height: (\d+)px\) and \(pointer: coarse\)$/.exec(PHONE_CSS);
+  if (!m) throw halt("実測: スマホの並びの条件（PHONE_CSS）から、幅と高さを読めない — 1 画面も測っていない。次: この道具の PHONE_CSS を、app.css のスマホの並びの条件と同じ字にする。条件の形そのものを変えたなら、phoneSize の読み方も直す");
+  return w <= +m[1] || (h <= +m[2] && touch);
+};
+
+// 測るはずの画面 = 名前と大きさの両方に合う物 ＋ 指の送り（スマホの並びのとき）。n = その数
+const planOf = ({ scene, width, height, touch }) => {
+  const narrow = phoneSize(width, height, touch);
+  const phone = touch && width > 560 && height <= 460;   // スマホの横向きの並び（app.css の終わりのまとまりと同じ条件）
+  const named = SCENES.filter((sc) => sc.name.includes(scene)), picked = SWIPE.name.includes(scene);
+  const scenes = named.filter((sc) => {
+    if (sc.land && width <= height) return false;
+    if (sc.phone && !phone) return false;
+    return true;
+  });
+  const swipe = picked && narrow, n = scenes.length + (swipe ? 1 : 0);
+  const list = (names) => names.map((s) => `\n  ・ ${s}`).join("");
+  if (!named.length && !picked) throw halt(`実測: 「${scene}」に合う画面が無い — 1 画面も測っていない\n在る画面:${list([...SCENES.map((sc) => sc.name), SWIPE.name])}`);
+  if (!n) throw halt(`実測: 「${scene}」に合う画面は在るが、この大きさ（${width}×${height}）では測らない — 1 画面も測っていない。次: --w=844 --h=390 を付けて、もう 1 度\n合った画面:${list([...named.map((sc) => sc.name), ...(picked ? [SWIPE.name] : [])])}`);
+  return { scenes, swipe, picked, narrow, phone, n };
+};
+
+// ---- 起動 ----
+// 倒れた形（実行時の誤りの箱・描画が使えないときの字）を、起動の印より先に見る。倒れたあとに、印がそろうことが在る
+const BOOT = `(() => { const q = (s) => document.querySelector(s), bad = q("#fatal") || q("#loading .load-err"), l = q("#loading");
+  if (bad) return "broken:" + (bad.textContent || "").trim().split("\\n")[0].slice(0, 80);
+  return globalThis.RPDX && RPDX.app && RPDX.app.match && l && getComputedStyle(l).display === "none" ? "ready" : ""; })()`;
+const bootWait = async (page) => {
+  const look = async () => {
+    const s = await page.evaluate(BOOT);
+    if (s.startsWith("broken:")) throw Object.assign(new Error(`アプリの起動が途中で止まった: ${s.slice(7)}`),
+      { next: "その画面をブラウザーで開いて、同じ字が出るかを見る。出なければ、この道具が起こしたブラウザーの側（描画・混み方）を見る" });
+    return s === "ready";
+  };
+  let ready = false;
+  for (const t0 = Date.now(); !ready && Date.now() - t0 < READY_LIMIT_MS;) { await sleep(300); ready = await look(); }
+  if (!ready) throw Object.assign(new Error(`アプリの起動が ${READY_LIMIT_MS / 1000} 秒で終わらなかった`),
+    { next: "その画面をブラウザーで開いて見る。開くなら、混んでいないときにもう 1 度" });
+  await sleep(1200);
+  await look();   // 印が出たあとに倒れることも在る
+};
+
+// ---- 1 画面 ----
+// 画面を出す手を 1 つ押す。返す値 = 開けなかった訳（できたら空）
+const press = async (p, act) => {
+  const s = `${await p.evaluate(`(() => { try { ${act}; return "ok"; } catch (e) { return "skip:" + ((e && e.message) || e); } })()`)}`;
+  return s.startsWith("skip:") ? `開けなかった: ${why(s.slice(5))}（操作: ${act.replace(/\s+/g, " ").trim().slice(0, 80)}）` : "";
+};
+
+// 失敗した画面のあとの片付け。次の画面へ、開いたままの窓も、ライブも、保存も持ち越さない。
+// 順は替えない（ライブを閉じる時に、記録が保存へ書き直される）。1 つが失敗しても、残りへ進む。
+// 返事が来なくなったら、そこでやめて、その失敗を返す（続けると、命令のたびに上限まで待つ）
+const CLOSE_LIVE = `(() => { const b = document.querySelector("#liveBar"); if (b && getComputedStyle(b).display !== "none") document.querySelector("#btnLive").click(); return "ok"; })()`;
+const WIPE = `(() => { for (const k of ["rpdx.scenario.v1", "rpdx.live.autosave.v1", "rpdx.shootouts.v1"]) localStorage.removeItem(k); return "ok"; })()`;
+const cleanUp = async (p, sc, closed) => {
+  for (const act of [closed ? "" : sc.close, CLOSE_LIVE, WIPE]) {
+    if (!act) continue;
+    try { await p.evaluate(act); } catch (e) { if (e.timedOut) return e; }
+  }
+  await sleep(200);
+  return null;
+};
+
+const newResult = (name) => ({ name, nTargets: 0, nTexts: 0, hidden: 0, unseen: 0, findings: [], known: [], notes: [], unmeasured: [], bare: false });
+
+// PK 戦の間、危険度の欄と時間軸が消えていることと、試合時刻が終わりに在ること（UX-07）。
+// 入る前から見えていなかった欄は、消えたことを見ていない。スマホの並びでは始めから閉じているので、そう出すだけ。広い幅では、測れなかったに数える
+const pkSee = async (p, r, narrow) => {
+  const { was, left } = JSON.parse(await p.evaluate(PK_LEFT));
+  for (const s of left) r.findings.push(`PK 戦に入っても残っている: ${PK_GONE[s]}`);
+  const never = Object.keys(PK_GONE).filter((s) => !was.includes(s)).map((s) => PK_GONE[s]).join("・");
+  if (never && narrow) r.notes.push(`PK 戦に入る前から閉じているので、消えることは見ていない: ${never}`);
+  else if (never) r.unmeasured.push(`PK 戦に入る前に見えていない: ${never}`);
+  // 画面の時計は 1 秒に 8 回しか書き替わらないので、違えば 200 ミリ秒おきに 10 回まで見直す
+  let t = JSON.parse(await p.evaluate(PK_TIME));
+  for (let i = 0; i < 10 && t.wrong; i++) { await sleep(200); t = JSON.parse(await p.evaluate(PK_TIME)); }
+  if (t.none) r.unmeasured.push("PK 戦の試合時刻を読めない: #clock が無いか、隠れている");
+  else if (t.wrong) r.findings.push(t.say);
+};
+
+// RESET から閉じるまで。途中で例外が出ても、そこまでの指摘は捨てない。
+// 返す値 = { r, dead }。dead = 返事が来なくなった失敗（残りの画面は測らない）
+const probeScene = async (p, sc, { phone, narrow }) => {
+  const r = newResult(sc.name), label = sc.holdName || "選択の箱";
+  let dead = null, closed = false;
+  try {
+    await p.evaluate(RESET);
+    await sleep(250);
+    let shut = await press(p, sc.open);
+    if (!shut && sc.then) { await sleep(sc.then.wait); shut = await press(p, sc.then.act); }
+    if (shut) {
+      r.bare = true; r.unmeasured.push(shut);
+      return { r, dead: await cleanUp(p, sc, false) };
+    }
+    // 出した直後の確かめ（フォーカス・読み上げ）。落ち着いたあとにもう一度見て、どちらかで外れたら数える
+    const hold = async () => { for (const m of JSON.parse(await p.evaluate(sc.hold))) if (!r.findings.includes(`${label}: ${m}`)) r.findings.push(`${label}: ${m}`); };
+    if (sc.hold) await hold();
+    await sleep(450);
+    if (sc.hold) await hold();
+    if (sc.opens) {   // 引き出しは動いて出てくるので、混んでいるときは遅れる。外なら、200 ミリ秒おきに 10 回まで見直す
+      const look = `probeSee.boxIn(${JSON.stringify(sc.opens)})`;
+      let on = await p.evaluate(look);
+      for (let i = 0; i < 10 && !on; i++) { await sleep(200); on = await p.evaluate(look); }
+      if (!on) r.unmeasured.push(`開く操作をしても、画面の中に出てこない: ${sc.opens}`);
+    }
+    if (sc.pk) await pkSee(p, r, narrow);
+    judge(r, JSON.parse(await p.evaluate(probeFor(sc.mustSee, sc.scope))), sc.scope);
+    if (sc.est && phone) r.findings.push(...JSON.parse(await p.evaluate(EST)));
+    // close は、片付けながら見た事（合わない所の一覧）を返してよい
+    if (sc.close) { closed = true; const left = await p.evaluate(sc.close); if ((left + "").startsWith("[")) r.findings.push(...JSON.parse(left).map((m) => `${label}: ${m}`)); await sleep(200); }
+  } catch (e) {
+    r.bare = true; r.unmeasured.push(`途中で測れなくなった: ${why(e)}`);
+    dead = e.timedOut ? e : await cleanUp(p, sc, closed);
+  }
+  return { r, dead };
+};
+
+// 終わりの 1 画面 = 指の送り。もとのページを捨ててから、別のページで見る。
+// スマホの並びかは、画面にも聞く。渡した大きさからの答えと違えば、見ていないので、測れなかったに数える
+const swipeStep = async (b, p, o, plan) => {
+  const r = Object.assign(newResult(SWIPE.name), { swipe: true, lines: [], sent: 0, chrome: "版が分からない" });
+  let at = "並びを聞く";
+  try {
+    const narrow = await p.evaluate(`matchMedia(${JSON.stringify(PHONE_CSS)}).matches`), say = (v) => (v ? "スマホの並び" : "広い幅");
+    if (narrow !== plan.narrow) r.unmeasured.push(`指の送りを見ていない: 渡した大きさ（${o.width}×${o.height}）では${say(plan.narrow)}のはずなのに、画面の答えが違う`);
+    else if (!narrow) return { name: SWIPE.name, notSeen: "広い幅の指の送りは見ていない" };
+    else { at = "もとのページを捨てる"; await p.dispose(); await swipeProbe(b, o, r); }
+  } catch (e) { r.bare = true; r.unmeasured.push(`途中で測れなくなった: ${why(e)}（指の送り・${at}）`); }
   return r;
 };
 
-// 実測を走らせて画面ごとの結果を返す（テストからも呼べるようにエクスポート）
-export const uiProbe = async ({ url = URL_, width = W, height = H, scene = "", touch = true } = {}) => {
-  const b = await launch({ width, height });
-  // touch: 実機と同じ pointer:coarse / hover:none で測る。これを外すと、タッチ端末だけに
-  // 当たる指定（タップ標的の拡大・hover 依存UIの常時表示）が測定に現れない。
-  const p = await b.newPage({ width, height, touch });
-  await p.navigate(url);
-  let ready = false, t0 = Date.now();
-  while (!ready && Date.now() - t0 < 40000) { await sleep(300); ready = await p.evaluate("!!(globalThis.RPDX && RPDX.app && RPDX.app.match)"); }
-  await sleep(1200);
-  const results = [];
-  const phone = touch && width > 560 && height <= 460;   // スマホの横向きの並び（app.css の終わりのまとまりと同じ条件）
-  for (const sc of SCENES) {
-    if (scene && !sc.name.includes(scene)) continue;
-    if (sc.land && width <= height) continue;
-    if (sc.phone && !phone) continue;
-    await p.evaluate(RESET);
-    await sleep(250);
-    const okOpen = await p.evaluate(`(() => { try { return ${sc.open}; } catch (e) { return "skip:" + e.message; } })()`);
-    if ((okOpen + "").startsWith("skip:")) { results.push({ name: sc.name, skipped: (okOpen + "").slice(5) }); continue; }
-    // 2 つ目の手。できなかったら、飛ばさずに指摘にして、あとの確かめと片付けへ進む
-    const undone = [];
-    if (sc.then) { await sleep(sc.then.wait); const why = await p.evaluate(`(() => { try { ${sc.then.act}; return ""; } catch (e) { return e.message || "例外"; } })()`); if (why) undone.push(`2 つ目の手ができなかった（${why}）`); }
-    // 出した直後の確かめ（フォーカス・読み上げ）。落ち着いたあとにもう一度見て、どちらかで外れたら数える
-    const extra = [...undone, ...(sc.hold ? JSON.parse(await p.evaluate(sc.hold)) : [])];
-    await sleep(450);
-    if (sc.hold) for (const m of JSON.parse(await p.evaluate(sc.hold))) if (!extra.includes(m)) extra.push(m);
-    const est = sc.est && phone ? JSON.parse(await p.evaluate(EST)) : [];
-    const one = judge(sc.name, JSON.parse(await p.evaluate(probeFor(sc.mustSee, sc.scope))), extra, sc.holdName);
-    one.findings.push(...est);
-    results.push(one);
-    // close は、片付けながら見た事（合わない所の一覧）を返してよい
-    if (sc.close) { const left = await p.evaluate(sc.close); if ((left + "").startsWith("[")) one.findings.push(...JSON.parse(left).map((m) => `${sc.holdName}: ${m}`)); await sleep(200); }
-  }
-  // 指の送りは、もとのページを捨ててから、別のページで見る。見ない回は、見ていないと残す
-  const narrow = await p.evaluate(`matchMedia(${JSON.stringify(PHONE_CSS)}).matches`);
-  await p.dispose();
-  if (scene && !SWIPE.name.includes(scene)) results.push({ name: SWIPE.name, notSeen: "指の送りは見ていない（ほかの画面を選んだ）" });
-  else if (!narrow) results.push({ name: SWIPE.name, notSeen: "広い幅の指の送りは見ていない" });
-  else results.push(await swipeProbe(b, { url, width, height }));
-  await b.close();
-  return results;
+// ---- 実測を走らせる ----
+// 返す値 = { match: 開いた試合の 2 チーム, results: 画面ごとの結果 }。1 画面も見ていなければ投げる（空の並びを返すと、呼ぶ側が合格と読む）。
+// touch: 実機と同じ pointer:coarse / hover:none で測る。これを外すと、タッチ端末だけに
+// 当たる指定（タップ標的の拡大・hover 依存UIの常時表示）が測定に現れない。
+const optsOf = (opts) => ({ url: URL_, width: W, height: H, scene: "", touch: true, ...opts });
+export const uiProbe = async (opts) => {
+  const o = optsOf(opts), plan = planOf(o), results = [];
+  const b = await launch({ width: o.width, height: o.height });
+  try {
+    const p = await b.newPage({ width: o.width, height: o.height, touch: o.touch });
+    await p.navigate(o.url);
+    await bootWait(p);
+    // ライブを開くと試合が替わるので、起動のすぐあとに読む
+    const match = await p.evaluate(`(() => { const T = RPDX.app.match.teams; return Object.keys(T).map((k) => T[k].name).join(" × "); })()`);
+    let dead = null;
+    const cut = (r) => { r.bare = true; r.unmeasured.push(`前の画面で止まったので、測っていない: ${why(dead)}`); return r; };
+    for (const sc of plan.scenes) {
+      if (dead) { results.push(cut(newResult(sc.name))); continue; }
+      const one = await probeScene(p, sc, plan);
+      results.push(one.r); dead = one.dead;
+    }
+    // 見ない回は、見ていないと残す
+    if (!plan.picked) results.push({ name: SWIPE.name, notSeen: "指の送りは見ていない（ほかの画面を選んだ）" });
+    else if (!dead) results.push(await swipeStep(b, p, o, plan));
+    else if (plan.swipe) results.push(cut(newResult(SWIPE.name)));
+    else results.push({ name: SWIPE.name, notSeen: "広い幅の指の送りは見ていない" });
+    if (!results.some((r) => !r.notSeen)) throw new Error("画面を 1 つも見ていない");
+    return { match, results };
+  } finally { await b.close(); }
 };
 
-// ---- CLI ----
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const results = await uiProbe({ url: URL_, width: W, height: H, scene: only });
-  const seen = results.filter((r) => !r.skipped && !r.notSeen);
-  console.log(`# 画面の実測（${W}×${H}・タッチ端末・${results.filter((r) => !r.notSeen).length} 画面）`);
-  if (W <= H) console.log("編集の帯は見ていない（#274 で外す）");
-  let total = 0;
+// ---- 出す字と、終了の番号 ----
+// got = uiProbe の返す値か、{ error, cut }（cut = await の外で起きた失敗）。返す値 = { text, code }
+export const report = (opts, { match, results, error, cut = false }) => {
+  const o = optsOf(opts), out = [], say = (s) => out.push(s), done = (code) => ({ text: out.join("\n") + "\n", code });
+  if (error) {
+    if (error.said) { say(error.said); return done(2); }
+    const { n } = planOf(o), chrome = "Chrome（`CHROME_BIN`）が起きるかを見て、もう 1 度";
+    if (cut) say(`実測: ${why(error)} — 途中で止まった（測るはず ${n} 画面。どの画面も合格に数えない）。次: ${chrome}`);
+    else if (error.next) say(`実測: ${why(error)} — 1 画面も測っていない（測るはず ${n} 画面・開いた物 ${o.url}）。次: ${error.next}`);
+    else say(`実測: ${why(error)} — 1 画面も測っていない（測るはず ${n} 画面）。次: ${chrome}`);
+    return done(2);
+  }
+  const { n } = planOf(o);
+  say(`# 画面の実測（${o.width}×${o.height}・タッチ端末・${n} 画面・${match}）`);
+  if (o.width <= o.height) say("編集の帯は見ていない（#274 で外す）");
   for (const r of results) {
-    if (r.skipped) { console.log(`\n## ${r.name}\n  — この画面は出せませんでした（${r.skipped}）`); continue; }
-    if (r.notSeen) { console.log(`\n## ${r.name}\n  — ${r.notSeen}`); continue; }
-    total += r.findings.length;
-    console.log(r.swipe ? `\n## ${r.name}（${r.chrome}・スマホの並び・送った回数 ${r.sent}/${SWIPE.sends}）`
+    if (r.notSeen) { say(`\n## ${r.name}\n  — ${r.notSeen}`); continue; }
+    // 開けなかった・途中で止まった画面の見出しは、名前だけ（「標的 0 個」と出すと、測って 0 だったと読める）
+    say(r.bare ? `\n## ${r.name}`
+      : r.swipe ? `\n## ${r.name}（${r.chrome}・スマホの並び・送った回数 ${r.sent}/${SWIPE.sends}）`
       : `\n## ${r.name}（標的 ${r.nTargets} 個 / 文字 ${r.nTexts} 箇所 / この画面に出ていない標的 ${r.hidden} 個）`);
-    for (const l of r.lines || []) console.log(`  ・ ${l}`);
-    for (const k of r.known || []) console.log(`  ・ ${k}`);
-    if (!r.findings.length) { console.log("  ✓ 指摘なし（既知を除く）"); continue; }
+    for (const u of r.unmeasured) say(`  ? 測れなかった: ${u}`);
+    for (const l of [...(r.lines || []), ...r.notes, ...r.known]) say(`  ・ ${l}`);
+    if (!r.findings.length) { if (!r.unmeasured.length) say("  ✓ 指摘なし（既知を除く）"); continue; }
     // 同じ種類が大量に出ると読めないので、種類ごとに数を出してから並べる
     const byKind = {};
     for (const f of r.findings) { const k = f.split(":")[0]; (byKind[k] ||= []).push(f); }
     for (const [k, list] of Object.entries(byKind)) {
-      console.log(`  ✖ ${k} ${list.length} 件`);
+      say(`  ✖ ${k} ${list.length} 件`);
       const cap = r.swipe ? list.length : 6;   // 指の送りは、どこで送れないかを全部出す
-      for (const f of list.slice(0, cap)) console.log(`      ${f}`);
-      if (list.length > cap) console.log(`      … 他 ${list.length - cap} 件`);
+      for (const f of list.slice(0, cap)) say(`      ${f}`);
+      if (list.length > cap) say(`      … 他 ${list.length - cap} 件`);
     }
   }
-  // 名前が合わない・大きさの条件でとばした・出せなかった、のどれでも、何も見ていない回は合格にしない
-  if (!seen.length) { total++; console.log("\n  ✖ 見た画面が 0（何も見ていない）"); }
-  console.log(`\n実測: 指摘 ${total} 件（${seen.filter((r) => !r.findings.length).length}/${seen.length} 画面が基準内）`);
-  process.exit(total ? 1 : 0);
+  // 測れた数は、引き算にせず、数えて出す（黙って抜けた画面が在れば、数が合わない）
+  const all = results.filter((r) => !r.notSeen), ok = all.filter((r) => !r.unmeasured.length), ng = all.filter((r) => r.unmeasured.length);
+  const count = (list) => list.reduce((sum, r) => sum + r.findings.length, 0), total = count(all), inNg = count(ng), odd = n !== ok.length + ng.length;
+  say(`\n実測: 測るはず ${n} 画面・測れた ${ok.length}・測れなかった ${ng.length} ／ 指摘 ${total} 件${inNg ? `（うち、測れなかった画面で ${inNg} 件）` : ""}・測れた ${ok.length} 画面のうち ${ok.filter((r) => !r.findings.length).length} が基準内`);
+  if (odd) say(`実測: 数が合わない（測るはず ${n}・測れた ${ok.length}・測れなかった ${ng.length}）— 合格ではない（終了 2）。次: この道具を直す`);
+  for (const r of ng) for (const u of r.unmeasured) say(`  測れなかった: ${r.name} — ${u}`);
+  const code = ng.length || odd ? 2 : total ? 1 : 0;
+  if (code === 2) say("  合格ではない（終了 2）。次: 画面の作りを変えたなら、この道具の SCENES の操作と指定を合わせる。変えていなければ、その画面が開くかをブラウザーで見る。「途中で測れなくなった」「前の画面で止まった」なら、混んでいないときにもう 1 度");
+  return done(code);
+};
+
+// 測って、出す字と番号を返す。成功も失敗も、同じ report を通る
+export const probeAll = async (opts) => {
+  try { return report(opts, await uiProbe(opts)); } catch (error) { return report(opts, { error }); }
+};
+
+// ---- CLI ----
+if (isMain(import.meta.url)) {
+  process.exitCode = 2;   // 結果を出さずに終わった回を、合格にしない
+  const opts = { url: URL_, width: W, height: H, scene: only };
+  // 字を出すのは、先に来た 1 回だけ。書き終わる前にもう 1 つ来たら、途中で止まった回なので、番号は 2 にする
+  let said = false, code = 2;
+  const end = (r) => {
+    code = said ? 2 : r.code;
+    if (said) return;
+    said = true;
+    process.stdout.write(r.text, () => process.exit(code));
+  };
+  // await の外の失敗（実行できない Chrome を起こしたときなど）は、probeAll では受けられない
+  process.on("uncaughtException", (error) => end(report(opts, { error, cut: true })));
+  probeAll(opts).then(end);
 }

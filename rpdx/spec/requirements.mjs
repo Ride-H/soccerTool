@@ -38,8 +38,6 @@ const SPEED_PLAN = [
   { kind: "todo", what: "もしもの試合で、途中で陣形を変えた瞬間の前後に超過 0（#302）" },
   { kind: "todo", what: "延長の始まりの近くの得点を取り消しても、延長に入る瞬間に 1m を超えて動く選手が 0 人（#336）" },
 ];
-// 検証手段に ui-probe を使う、担保の行で同じ
-const PROBE_LIMIT = "画面の実測の道具（ui-probe）は、開けなかった画面や、見えるはずの操作部が無い画面が在っても、合格と出すことがある（#262）";
 // UX-01 と LIVE-07 で同じ
 const REACH_NOTE = "その画面を開いた目的に要る操作（閉じるを含む）は、スクロールせずに見えている大きさで 44px 以上（一覧の中は、スクロールして届けばよい）";
 
@@ -607,7 +605,6 @@ export const REQUIREMENTS = [
       { kind: "test", file: "uicontract.test.mjs", name: "ライブの帯の中（知らせ・保存できていない 1 行・試合中の PK の並び）" },
       { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
     ],
-    limit: PROBE_LIMIT,
   },
   {
     id: "UX-16", area: "ux", status: "held", issue: 333,
@@ -619,7 +616,6 @@ export const REQUIREMENTS = [
       { kind: "test", file: "uimodes.test.mjs", name: "#333 縦とパソコンのライブ: 帯の送りを 1 度も書かず、続けて押せる" },
       { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
     ],
-    limit: PROBE_LIMIT,
   },
   {
     id: "UX-17", area: "ux", status: "held", issue: 337,
@@ -629,7 +625,6 @@ export const REQUIREMENTS = [
       { kind: "test", file: "uicontract.test.mjs", name: "#337 スマホの並びでは、名簿と交代の一覧の上からの送りを引き出しへ渡し、ほかの幅では一覧の中で止める" },
       { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
     ],
-    limit: PROBE_LIMIT,
   },
   {
     id: "UX-18", area: "ux", status: "held", issue: 303,
@@ -763,7 +758,6 @@ export const REQUIREMENTS = [
       { kind: "test", file: "live.test.mjs", name: "PK: 取り消しは PK の列だけを戻す" },
       { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
     ],
-    limit: PROBE_LIMIT,
     note: "蹴る前の観測（助走側・GK の早い動き）を時刻つきで残す。結果だけでは「GK が早く倒れるか」"
       + "が後から見られない。集計は本数と母数のみ（§6: 確率を出さない）",
   },
@@ -776,7 +770,6 @@ export const REQUIREMENTS = [
       { kind: "test", file: "uicontract.test.mjs", name: "画面文言の「予測」「確率」は必ず否定とセット" },
       { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
     ],
-    limit: PROBE_LIMIT,
     note: "既存の粒子場を再利用。粒の数＝本数（明るさではなく数で示すので 0 本には 1 粒も出ない）。"
       + "色は青緑で危険度（距離×人数×時間）と分け、凡例に「危険度の色とは別物」と母数を出す。"
       + "確率を出さないため Wilson 区間・標本数閾値は不要（#187 §6 の設計上の効き）",
@@ -839,8 +832,12 @@ export const REQUIREMENTS = [
     id: "UX-07", area: "ux", status: "held", issue: 197,
     text: "PK 戦は全画面モードで、危険度・タイムラインを消し、試合時刻を終端に置く",
     source: "issue#197",
-    checks: [{ kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" }],
-    limit: "危険度と時間軸の欄が消えることと、試合時刻が終端に在ることは、まだ見る試験が無い（#262）。" + PROBE_LIMIT,
+    checks: [
+      { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
+      { kind: "test", file: "uiprobe.test.mjs", name: "#262 PK 戦: 危険度の欄と時間軸が残るか、試合時刻が終わりでなければ、指摘に出る" },
+    ],
+    limit: "危険度と時間軸の欄が消えることを、本物の画面で見るのは、幅の広い画面（1280×800 など）で ui-probe を動かしたときだけ。"
+      + "スマホの大きさでは、2 つとも PK 戦に入る前から閉じているので、消えることは見ていない（残れば落ちることは、作り物の画面の試験で見る）。試合時刻は、どの大きさでも見る",
     note: "入るときに試合時刻・カメラ・フォーカス・再生状態を預かり、抜けたら戻す。"
       + "隠したパネルは inert でタブ順から外す（#42: display:none だけだとフォーカスが body へ飛ぶ）。"
       + "Esc で抜けられる。**品質ティア（#152）には触らない** — 消すのはモードの判断であり描画予算の"
@@ -1031,11 +1028,12 @@ export const REQUIREMENTS = [
     source: "issue#105",
     checks: [
       { kind: "tool", cmd: "rpdx/tools/ui-probe.mjs" },
+      { kind: "test", file: "uiprobe.test.mjs", name: "#262 測れなかった形: 6 つとも終了 2 で、画面の名前と訳が終わりの行の下に出る" },
       { kind: "test", file: "uicontract.test.mjs", name: "編集の間だけ得点板を出さず、編集の帯は左右の ≡ ◫ を避ける" },
       { kind: "test", file: "uicontract.test.mjs", name: "縦の画面・パソコン・タブレットでは、足した決まりが 1 つも当たらない" },
       { kind: "test", file: "uicontract.test.mjs", name: "端に付く物は全部、余白の分だけ内へ入る" },
     ],
-    note: "縦（390×844）で 13 画面、横向き（844×390 と 932×430）で 20 画面ずつを（指の送りを見る回も 1 つに数える）、pointer:coarse / hover:none を再現して実測。"
+    note: "縦（390×844）で 13 画面、横向き（844×390 と 932×430）で 20 画面ずつを（指の送りを見る回も 1 つに数える）、pointer:coarse / hover:none を再現して実測。測れなかった画面は、合格に数えない（#262）。"
       + "ピンチズーム/2本指パンは実装済み。#195: 画面ごとに「開いた目的を果たす操作部」を宣言し、"
       + "スクロールせずに見えていることまで見る（一覧はスクロールしてよい／操作盤はさせない）。" + REACH_NOTE + "。"
       + "#297: 横向き（高さ 460px 以下・指）は、幅の広い機種もスマホの並びにする。--w=844 --h=390 と --w=932 --h=430 でも測る",
