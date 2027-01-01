@@ -17,7 +17,7 @@ for (const [title, check] of Object.values(CHECKS)) test(`#265 ${title}`, () => 
 const GOAL_LINES = {
   "src/duel.mjs": [1, "得点のあと 50 秒のファウルを数えない（喜びと再開）"],
   "src/engine.mjs": [6, "E.isGoal の中 1・選手と球の動き 5"],
-  "src/generic.mjs": [2, "自動で作る得点（PK は作らない）"],
+  "src/generic.mjs": [1, "自動で作る得点（PK は作らない）"],
   "src/inputs.mjs": [1, "入口の種類の一覧"],
   "src/live.mjs": [3, "ライブの世界を作る所（PK は自分の枝）"],
   "src/sim.mjs": [3, "仮定で消す・足す得点（PK の得点は、仮定でも消さない）"],

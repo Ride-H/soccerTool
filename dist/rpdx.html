@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-IGumlgtUGFc8j3pXdKJhUQP8wG7+PdUT8ZXt94yYSww=' 'sha256-IpyXMq5f2SsyrE0D+QhZDo99xjb+3zLdlaQhT9C4OE4='; style-src 'unsafe-inline'; style-src-elem 'sha256-JcRK6AhssNu7+VeAtrBx4D7GJE2J4So+pRJzBIBxHiI='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-K2cEoRhP3lU8citLfwJt/NK8uu4zz++Qcw2fdi4Eyi4=' 'sha256-NyXY1Eh1oUqZhy+3bLdhNntlwcVJtlETokUJ/J20UYg=' 'sha256-dSvhCbxhGzFTfPV7gIZb0eGc/BCr0CM9FdFKLI5l3Uk=' 'sha256-IpyXMq5f2SsyrE0D+QhZDo99xjb+3zLdlaQhT9C4OE4='; style-src 'unsafe-inline'; style-src-elem 'sha256-JcRK6AhssNu7+VeAtrBx4D7GJE2J4So+pRJzBIBxHiI='; style-src-attr 'unsafe-inline'; worker-src blob:; child-src blob:; img-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <script>window.__rpdxCsp=0;document.addEventListener("securitypolicyviolation",function(e){window.__rpdxCsp++;try{console.warn("CSP",e.violatedDirective,e.blockedURI)}catch(_){}});</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>RPD-X | 日本 × ブラジル 2026 — D²-Field 戦術解析</title>
@@ -9583,8 +9583,9 @@ window.addEventListener("error", (e) => {
       } else events.push({ t: time.h2.end, type: "fulltime", label: "試合終了" });
     }
 
-    const score = { [kA]: 0, [kB]: 0 };
-    for (const ev of events) if (ev.type === "goal") score[ev.team] = own(score, ev.team) + 1;
+    // 点は、試合に入れる出来事から、得点板と同じ部品で数える（#270）。出来事を書いた試合では、得点板が届かない「終わりより後」の物は数えない
+    const score = { [kA]: 0, [kB]: 0 }, end = cfg.events ? (time.h4 || time.h2).end : Infinity;
+    for (const ev of cfg.events || events) if (own(score, ev.team) != null && ev.t <= end && R.engine.isGoal(ev)) score[ev.team]++;
 
     return {
       meta: {
