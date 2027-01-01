@@ -24,6 +24,7 @@
 // 4 は #136 の設計に必須。ローブロックでも 1〜2 人は前線に残るのが普通で、
 // 「10 人全員を自陣へ」は誤った目標になる。何人戻るかを測ってから帯を決める。
 import { RPDX, MATCHES } from "../test/load.mjs";
+import { isMain } from "./ismain.mjs";
 
 const E = RPDX.engine;
 const HALF_W = 52.5;
@@ -222,7 +223,7 @@ export const shapeVerdicts = (match, opts = {}) => {
 export const fmt = (row) => (row.verdict === "unmeasured" ? `測定不能(n=${row.n})` : row.values.join("–"));
 
 // ---- CLI ----
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isMain(import.meta.url)) {
   const json = process.argv.includes("--json");
   const all = [];
   const aggs = {};
