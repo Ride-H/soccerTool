@@ -192,8 +192,9 @@
       } else events.push({ t: time.h2.end, type: "fulltime", label: "試合終了" });
     }
 
-    const score = { [kA]: 0, [kB]: 0 };
-    for (const ev of events) if (ev.type === "goal") score[ev.team] = own(score, ev.team) + 1;
+    // 点は、試合に入れる出来事から、得点板と同じ部品で数える（#270）。出来事を書いた試合では、得点板が届かない「終わりより後」の物は数えない
+    const score = { [kA]: 0, [kB]: 0 }, end = cfg.events ? (time.h4 || time.h2).end : Infinity;
+    for (const ev of cfg.events || events) if (own(score, ev.team) != null && ev.t <= end && R.engine.isGoal(ev)) score[ev.team]++;
 
     return {
       meta: {
